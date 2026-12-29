@@ -44,9 +44,16 @@ const BACKUPS_DIR = `${STORAGE_ROOT_FOLDER}/backups`;
 const TRASH_DIR = `${STORAGE_ROOT_FOLDER}/trash`;
 const SETTINGS_PATH = `${STORAGE_ROOT_FOLDER}/settings.json`;
 
-/** IndexedDB v2 schema storing self-contained books, trash, backups, and meta. */
-const IDB_NAME = 'lapbook_notebook_db';
-const IDB_VERSION = 2;
+/**
+ * IndexedDB database configuration.
+ * Using a dedicated v2 database (`lapbook_library_db`) avoids `onblocked`
+ * upgrade deadlocks whenever another browser tab still holds the legacy
+ * `lapbook_notebook_db` (v1) connection open. Legacy pages are read cleanly
+ * in read-only mode (no version arg) and migrated once into a Book.
+ */
+const IDB_NAME = 'lapbook_library_db';
+const IDB_LEGACY_NAME = 'lapbook_notebook_db';
+const IDB_VERSION = 1;
 const STORE_BOOKS = 'books';
 const STORE_LEGACY_PAGES = 'pages';
 const STORE_TRASH = 'trash';
@@ -224,6 +231,21 @@ function openIndexedDb(): Promise<IDBDatabase> {
 
   if (!idbPromise) {
     idbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeoutId);
+        idbUnavailable = true;
+        idbPromise = null;
+        reject(err instanceof Error ? err : new Error('Failed to open IndexedDB'));
+      };
+
+      // Safety guard ensures the splash screen can never hang indefinitely.
+      const timeoutId = window.setTimeout(() => {
+        fail(new Error('IndexedDB open timed out'));
+      }, 2000);
+
       const request = indexedDB.open(IDB_NAME, IDB_VERSION);
 
       request.onupgradeneeded = () => {
@@ -240,18 +262,105 @@ function openIndexedDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(STORE_META)) {
           db.createObjectStore(STORE_META);
         }
-        // Keep legacy `pages` store untouched so startup code can read & migrate safely.
       };
 
-      request.onsuccess = () => resolve(request.result);
+      request.onblocked = () => {
+        fail(new Error('IndexedDB open blocked by another tab'));
+      };
+
+      request.onsuccess = () => {
+        if (settled) {
+          request.result.close();
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timeoutId);
+        const db = request.result;
+        // Close cleanly if a newer version of LapBook ever upgrades this DB in another tab.
+        db.onversionchange = () => {
+          db.close();
+          idbPromise = null;
+        };
+        resolve(db);
+      };
+
       request.onerror = () => {
-        idbUnavailable = true;
-        reject(request.error ?? new Error('Failed to open IndexedDB'));
+        fail(request.error ?? new Error('Failed to open IndexedDB'));
       };
     });
   }
 
   return idbPromise;
+}
+
+/**
+ * Reads any pages from the legacy `lapbook_notebook_db` database WITHOUT
+ * requesting a version upgrade so open v1 tabs never block migration.
+ */
+async function readLegacyIndexedDbPages(): Promise<NotebookPage[]> {
+  if (typeof indexedDB === 'undefined') return [];
+
+  return new Promise<NotebookPage[]>((resolve) => {
+    let settled = false;
+    const done = (pages: NotebookPage[]) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(pages);
+    };
+
+    const timer = window.setTimeout(() => done([]), 1200);
+
+    try {
+      // Check `indexedDB.databases()` first when available so we don't create an empty legacy DB.
+      const openLegacy = () => {
+        const req = indexedDB.open(IDB_LEGACY_NAME);
+        req.onerror = () => done([]);
+        req.onblocked = () => done([]);
+        req.onsuccess = () => {
+          const legacyDb = req.result;
+          if (!legacyDb.objectStoreNames.contains(STORE_LEGACY_PAGES)) {
+            legacyDb.close();
+            done([]);
+            return;
+          }
+          try {
+            const tx = legacyDb.transaction(STORE_LEGACY_PAGES, 'readonly');
+            const getReq = tx.objectStore(STORE_LEGACY_PAGES).getAll();
+            getReq.onsuccess = () => {
+              const rows = Array.isArray(getReq.result) ? (getReq.result as NotebookPage[]) : [];
+              legacyDb.close();
+              done(rows);
+            };
+            getReq.onerror = () => {
+              legacyDb.close();
+              done([]);
+            };
+          } catch {
+            legacyDb.close();
+            done([]);
+          }
+        };
+      };
+
+      if (typeof indexedDB.databases === 'function') {
+        void indexedDB
+          .databases()
+          .then((list) => {
+            if (list.some((info) => info.name === IDB_LEGACY_NAME)) {
+              openLegacy();
+            } else {
+              done([]);
+            }
+          })
+          .catch(() => done([]));
+      } else {
+        openLegacy();
+      }
+    } catch {
+      done([]);
+    }
+  });
 }
 
 function idbGetAll<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
@@ -471,9 +580,9 @@ export class StorageService {
       const db = await openIndexedDb();
       rawBooks = await idbGetAll<NotebookBook>(db, STORE_BOOKS);
 
-      // One-time migration from IndexedDB v1 `pages` object store.
+      // One-time non-blocking migration from legacy `lapbook_notebook_db` v1 `pages` store.
       if (rawBooks.length === 0) {
-        const legacyPages = await idbGetAll<NotebookPage>(db, STORE_LEGACY_PAGES);
+        const legacyPages = await readLegacyIndexedDbPages();
         if (legacyPages.length > 0) {
           const migrated = this.wrapLegacyPagesIntoBook(legacyPages);
           await idbPut(db, STORE_BOOKS, migrated);
