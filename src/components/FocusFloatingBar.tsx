@@ -1,145 +1,131 @@
+import React from 'react';
 import { INK_OPTIONS } from '../constants/notebookConfig';
 import type { InkId, NotebookPage } from '../types/notebook';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
-  LampIcon,
+  FountainNibIcon,
   MinimizeIcon,
-  RibbonIcon,
-  VolumeIcon,
-  VolumeMuteIcon,
 } from './Icons';
 
 interface FocusFloatingBarProps {
   activePage: NotebookPage;
   pageIndex: number;
   totalPages: number;
-  candlelightMode: boolean;
-  soundMuted: boolean;
   onSelectInk: (inkId: InkId) => void;
   onBack: () => void;
   onNext: () => void;
-  onToggleBookmark: () => void;
-  onToggleCandlelight: () => void;
-  onToggleSound: () => void;
   onExitFocus: () => void;
 }
 
 /**
- * Minimal floating hover bar revealed when moving the cursor near the top
- * edge during Fullscreen Focus Mode, keeping only the open book page visible.
+ * Minimal auto-hiding floating pill bar revealed when hovering near the top
+ * edge during Fullscreen / Focus Mode.
+ *
+ * Strictly displays only the requested distraction-free essentials:
+ *   - Ink swatches (Black / Blue / Red) with nib highlight
+ *   - `< Back` / `Next >`
+ *   - Page indicator (`Page X of Y`)
+ *   - `Exit Fullscreen (Esc)`
  */
 export function FocusFloatingBar({
   activePage,
   pageIndex,
   totalPages,
-  candlelightMode,
-  soundMuted,
   onSelectInk,
   onBack,
   onNext,
-  onToggleBookmark,
-  onToggleCandlelight,
-  onToggleSound,
   onExitFocus,
 }: FocusFloatingBarProps) {
   return (
-    <div className="focus-hover-zone" aria-label="Focus mode controls">
+    <div className="focus-hover-zone" aria-label="Fullscreen controls">
       <div className="focus-floating-bar">
-        {/* Quick ink dots */}
-        <div className="flex items-center gap-1.5 pr-1">
+        {/* Ink swatches (Black / Blue / Red) — `onMouseDown` preserves editor selection */}
+        <div
+          className="flex items-center gap-2 pr-1"
+          role="radiogroup"
+          aria-label="Fountain pen ink color"
+        >
           {INK_OPTIONS.map((ink) => {
             const active = activePage.inkColor === ink.id;
             return (
               <button
                 key={ink.id}
                 type="button"
+                role="radio"
+                aria-checked={active}
+                data-active={active ? 'true' : 'false'}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onSelectInk(ink.id)}
-                className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
-                  active ? 'scale-125 border-[#faf4e4] ring-2 ring-[#3b2c1d]/50' : 'border-white/70 opacity-80 hover:opacity-100'
-                }`}
-                style={{ backgroundColor: ink.hex }}
-                title={ink.label}
+                className="ink-swatch w-6 h-6"
+                style={
+                  {
+                    width: '24px',
+                    height: '24px',
+                    backgroundColor: ink.hex,
+                    '--ink-hex': ink.hex,
+                    '--ink-glow': ink.glow,
+                  } as React.CSSProperties
+                }
+                title={`${ink.label} — ${ink.description}`}
                 aria-label={ink.label}
-              />
+              >
+                {active && (
+                  <FountainNibIcon
+                    size={11}
+                    className="text-[#faf4e4] drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]"
+                  />
+                )}
+              </button>
             );
           })}
         </div>
 
-        <div className="toolbar-divider" />
+        <div className="toolbar-divider" aria-hidden="true" />
 
+        {/* `< Back` / Page Indicator / `Next >` */}
         <button
           type="button"
-          className="toolbar-icon-btn"
+          className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2"
           onClick={onBack}
           disabled={pageIndex <= 0}
+          title="Previous page (Ctrl+←)"
           aria-label="Previous page"
         >
-          <ChevronLeftIcon size={14} />
+          <ChevronLeftIcon size={13} />
+          <span>Back</span>
         </button>
 
         <span
-          className="text-[11.5px] font-semibold text-[#5b4933] tabular-nums select-none px-1"
+          className="text-[12px] font-semibold text-[#5b4933] tabular-nums select-none px-1.5 whitespace-nowrap"
           style={{ fontFamily: 'var(--serif-ui)' }}
         >
-          {pageIndex + 1} / {totalPages}
+          Page {pageIndex + 1} of {totalPages}
         </span>
 
         <button
           type="button"
-          className="toolbar-icon-btn"
+          className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2"
           onClick={onNext}
           disabled={pageIndex >= totalPages - 1}
+          title="Next page (Ctrl+→)"
           aria-label="Next page"
         >
-          <ChevronRightIcon size={14} />
+          <span>Next</span>
+          <ChevronRightIcon size={13} />
         </button>
 
-        <div className="toolbar-divider" />
+        <div className="toolbar-divider" aria-hidden="true" />
 
-        <button
-          type="button"
-          className="toolbar-icon-btn"
-          onClick={onToggleBookmark}
-          style={activePage.bookmarked ? { color: '#8b1e24' } : undefined}
-          title="Toggle bookmark ribbon"
-          aria-label="Toggle bookmark ribbon"
-        >
-          <RibbonIcon size={14} filled={activePage.bookmarked} />
-        </button>
-
-        <button
-          type="button"
-          className="toolbar-icon-btn"
-          onClick={onToggleCandlelight}
-          style={candlelightMode ? { color: '#8f4f0e' } : undefined}
-          title="Toggle candlelight warmth"
-          aria-label="Toggle candlelight warmth"
-        >
-          <LampIcon size={14} lit={candlelightMode} />
-        </button>
-
-        <button
-          type="button"
-          className="toolbar-icon-btn"
-          onClick={onToggleSound}
-          title={soundMuted ? 'Unmute sounds' : 'Mute sounds'}
-          aria-label="Toggle sound effects"
-        >
-          {soundMuted ? <VolumeMuteIcon size={14} /> : <VolumeIcon size={14} />}
-        </button>
-
-        <div className="toolbar-divider" />
-
+        {/* Exit Fullscreen (Esc) */}
         <button
           type="button"
           onClick={onExitFocus}
-          className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded-full border border-[#c9b796] bg-[#ebe0c7] text-[#3c2f20] hover:bg-[#e1d2b1] text-[11.5px] font-semibold cursor-pointer"
-          title="Exit Focus Mode (Esc or F11)"
+          className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full border border-[#c9b796] bg-[#ebe0c7] text-[#3c2f20] hover:bg-[#e1d2b1] text-[11.5px] font-semibold cursor-pointer whitespace-nowrap"
+          title="Exit Fullscreen (Esc or F11)"
         >
           <MinimizeIcon size={13} />
-          <span>Exit Focus</span>
+          <span>Exit Fullscreen (Esc)</span>
         </button>
       </div>
     </div>

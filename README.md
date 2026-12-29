@@ -43,7 +43,9 @@ A lightweight, 100% offline-first **desktop notes application** built with **Tau
 | `Alt+1` / `Alt+2` / `Alt+3` | Switch to Black / Blue / Red ink |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / Next page |
 | `Alt+Left` / `Alt+Right` | Previous / Next page |
-| `Ctrl+Left` / `Ctrl+Right` | Previous / Next page (when focus is outside text inputs) |
+| `Ctrl+Left` / `Ctrl+Right` | Previous / Next page (works even while editing) |
+| `ArrowLeft` / `ArrowRight` | Previous / Next page when outside text inputs (moves caret inside editor) |
+| `PageUp` / `PageDown` | Previous / Next page |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo edits |
 | `F11` | Toggle Fullscreen Focus Mode |
 | `Esc` | Close modal/popover or exit Focus Mode |

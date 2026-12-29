@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NotebookPage } from '../types/notebook';
 import { htmlToPlainText } from '../utils/sanitize';
 import {
@@ -12,7 +12,10 @@ interface LeatherSidebarProps {
   pages: NotebookPage[];
   activePageId: string | null;
   collapsed: boolean;
-  hiddenForFocus: boolean;
+  /** When true, mounts as a floating hover drawer in Fullscreen Focus Mode. */
+  overlayMode?: boolean;
+  /** Controls slide-in visibility when `overlayMode` is active. */
+  overlayOpen?: boolean;
   onSelectPage: (pageId: string) => void;
   onNewPage: () => void;
   onToggleBookmark: (pageId: string) => void;
@@ -24,13 +27,18 @@ interface LeatherSidebarProps {
  * Stitched dark saddle-brown leather spine panel (`#4A3222` to `#362317`).
  * Features muted gold/brass typography (`MY PAGES`), a bookmark quick-filter,
  * scrollable page list with active highlight and crimson/gold ribbon markers,
- * soft right-click actions, and a tactile `+ New Page` button at the bottom.
+ * automatic scroll-into-view when turning pages via keyboard, and a `+ New Page`
+ * button at the bottom.
+ *
+ * Also doubles as a smooth slide-out overlay drawer along the left edge during
+ * Fullscreen Focus Mode so you can jump pages without leaving fullscreen.
  */
 export function LeatherSidebar({
   pages,
   activePageId,
   collapsed,
-  hiddenForFocus,
+  overlayMode = false,
+  overlayOpen = false,
   onSelectPage,
   onNewPage,
   onToggleBookmark,
@@ -38,6 +46,7 @@ export function LeatherSidebar({
   onToggleCollapse,
 }: LeatherSidebarProps) {
   const [filterBookmarked, setFilterBookmarked] = useState(false);
+  const activeItemRef = useRef<HTMLDivElement | null>(null);
 
   const bookmarkedCount = useMemo(
     () => pages.filter((p) => p.bookmarked).length,
@@ -49,16 +58,22 @@ export function LeatherSidebar({
     [filterBookmarked, pages]
   );
 
-  // Completely hide sidebar during fullscreen focus mode so only the book fills the screen.
-  if (hiddenForFocus) {
-    return null;
-  }
+  // Keep the highlighted page gently scrolled into view after keyboard flips.
+  useEffect(() => {
+    activeItemRef.current?.scrollIntoView({
+      block: 'nearest',
+      behavior: 'smooth',
+    });
+  }, [activePageId]);
+
+  const isHidden = overlayMode ? !overlayOpen : collapsed;
 
   return (
     <aside
-      className="leather-sidebar"
+      className={`leather-sidebar ${overlayMode ? 'leather-sidebar-overlay' : ''}`}
+      data-open={overlayMode ? (overlayOpen ? 'true' : 'false') : undefined}
       style={
-        collapsed
+        !overlayMode && collapsed
           ? {
               width: 0,
               minWidth: 0,
@@ -68,7 +83,7 @@ export function LeatherSidebar({
           : undefined
       }
       aria-label="Saved notebook pages"
-      aria-hidden={collapsed}
+      aria-hidden={isHidden}
     >
       {/* Subtle dark binding ridge along the right edge where pages meet the spine */}
       <div className="leather-spine-ridge" aria-hidden="true" />
@@ -87,8 +102,8 @@ export function LeatherSidebar({
           type="button"
           onClick={onToggleCollapse}
           className="inline-flex items-center justify-center w-7 h-7 rounded-md border border-[#d4b88c]/25 bg-black/15 text-[#d4b88c] hover:bg-[#d4b88c]/20 hover:text-[#f2dfc0] transition-colors cursor-pointer"
-          title="Tuck leather sidebar away"
-          aria-label="Collapse sidebar"
+          title={overlayMode ? 'Hide drawer' : 'Tuck leather sidebar away'}
+          aria-label={overlayMode ? 'Hide pages drawer' : 'Collapse sidebar'}
         >
           <ChevronLeftIcon size={14} />
         </button>
@@ -138,6 +153,7 @@ export function LeatherSidebar({
             return (
               <div
                 key={page.id}
+                ref={isActive ? activeItemRef : null}
                 className="group relative"
                 onContextMenu={(e) => {
                   // Right-clicking any index item toggles its bookmark ribbon swiftly.

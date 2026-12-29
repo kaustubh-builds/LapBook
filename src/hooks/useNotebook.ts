@@ -85,6 +85,9 @@ export function useNotebook() {
   const [lastSavedText, setLastSavedText] = useState<string>('Safe Local Auto-Save');
   const [flipTransition, setFlipTransition] = useState<FlipTransition | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const isFullscreenRef = useRef(false);
+  /** Tracks whether the browser natively entered Fullscreen API so `fullscreenchange` only exits when real. */
+  const browserEnteredFsRef = useRef(false);
   const [toast, setToast] = useState<NotebookToast | null>(null);
 
   /** Latest refs prevent stale closures inside debounced timers and shortcuts. */
@@ -111,6 +114,9 @@ export function useNotebook() {
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen;
+  }, [isFullscreen]);
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, onAction?: () => void) => {
@@ -307,45 +313,62 @@ export function useNotebook() {
     };
   }, []);
 
-  /** Keep fullscreen UI state synchronized if the user exits via OS shortcuts/Esc. */
+  /** Keep fullscreen UI state synchronized when the user exits native browser fullscreen via Esc. */
   useEffect(() => {
     const handleBrowserFullscreen = () => {
-      if (!isTauriRuntime()) {
-        setIsFullscreen(Boolean(document.fullscreenElement));
+      if (isTauriRuntime()) return;
+      if (document.fullscreenElement) {
+        browserEnteredFsRef.current = true;
+        isFullscreenRef.current = true;
+        setIsFullscreen(true);
+      } else if (browserEnteredFsRef.current) {
+        // Only exit focus mode if the browser genuinely entered native fullscreen earlier.
+        browserEnteredFsRef.current = false;
+        isFullscreenRef.current = false;
+        setIsFullscreen(false);
       }
     };
     document.addEventListener('fullscreenchange', handleBrowserFullscreen);
     return () => document.removeEventListener('fullscreenchange', handleBrowserFullscreen);
   }, []);
 
-  /** Toggles true OS fullscreen via Tauri window API (browser Fullscreen API in preview). */
+  /**
+   * Toggles Fullscreen "Whole Book" Focus Mode.
+   * Updates in-app spread state *immediately* so focus mode works reliably in
+   * Tauri desktop, standard browsers, and sandboxed/embedded WebViews alike,
+   * while requesting OS/browser fullscreen cleanly alongside it.
+   */
   const toggleFullscreen = useCallback(async (forceState?: boolean) => {
+    const next = forceState ?? !isFullscreenRef.current;
+    isFullscreenRef.current = next;
+    setIsFullscreen(next);
+
     if (isTauriRuntime()) {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const win = getCurrentWindow();
-        const current = await win.isFullscreen();
-        const next = forceState ?? !current;
         await win.setFullscreen(next);
-        setIsFullscreen(next);
-        return;
       } catch (err) {
-        console.warn('[LapBook] Tauri fullscreen failed, falling back to CSS focus mode:', err);
+        console.warn('[LapBook] Tauri fullscreen failed; keeping in-app focus mode:', err);
       }
+      return;
     }
 
+    // Best-effort browser Fullscreen API — never blocks or reverts the in-app Whole Book view.
     try {
-      const currentlyBrowserFs = Boolean(document.fullscreenElement);
-      const next = forceState ?? !currentlyBrowserFs;
-      if (next && !currentlyBrowserFs && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-      } else if (!next && currentlyBrowserFs && document.exitFullscreen) {
-        await document.exitFullscreen();
+      const hasNativeFs = Boolean(document.fullscreenElement);
+      if (next && !hasNativeFs && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen().catch(() => {
+          browserEnteredFsRef.current = false;
+        });
+      } else if (!next && hasNativeFs && document.exitFullscreen) {
+        browserEnteredFsRef.current = false;
+        void document.exitFullscreen().catch(() => {
+          // Ignore exit rejection gracefully.
+        });
       }
-      setIsFullscreen(next);
     } catch {
-      // Even if a sandboxed iframe blocks Fullscreen API, still collapse UI chrome smoothly.
-      setIsFullscreen((prev) => forceState ?? !prev);
+      browserEnteredFsRef.current = false;
     }
   }, []);
 

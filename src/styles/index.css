@@ -443,6 +443,45 @@ body,
     0 18px 42px rgba(18, 10, 5, 0.5),
     0 4px 12px rgba(18, 10, 5, 0.35);
   pointer-events: none;
+  transition: box-shadow 260ms ease;
+}
+
+/* Dynamic book-weight thickness based on sheets remaining ahead */
+.page-stack-thin {
+  box-shadow:
+    2px 0 0 -1px #dfd2b5,
+    4px 0 0 -2px #efe4cd,
+    0 16px 36px rgba(18, 10, 5, 0.48),
+    0 4px 12px rgba(18, 10, 5, 0.32);
+}
+
+.page-stack-medium {
+  box-shadow:
+    3px 0 0 -1px #dfd2b5,
+    6px 0 0 -2px #f0e6cf,
+    9px 0 0 -3px #d6c7a7,
+    0 18px 40px rgba(18, 10, 5, 0.5),
+    0 4px 12px rgba(18, 10, 5, 0.34);
+}
+
+.page-stack-thick {
+  box-shadow:
+    3px 0 0 -1px #dfd2b5,
+    6px 0 0 -2px #f0e6cf,
+    9px 0 0 -3px #d6c7a7,
+    12px 0 0 -4px #eadfc7,
+    15px 0 0 -5px #cbb996,
+    0 20px 44px rgba(18, 10, 5, 0.54),
+    0 4px 14px rgba(18, 10, 5, 0.36);
+}
+
+/* Normal workspace book frame keeps proportions clean beside the leather sidebar */
+.normal-book-frame {
+  position: relative;
+  display: flex;
+  width: 100%;
+  max-width: 960px;
+  height: 100%;
 }
 
 /* Single sheet wrapper inside the 3D stage */
@@ -789,49 +828,331 @@ body,
   background: linear-gradient(180deg, rgba(244, 236, 216, 0.72), rgba(235, 224, 198, 0.88));
 }
 
-/* Minimal floating hover bar visible in Fullscreen Focus Mode */
+/* Minimal centered floating hover bar visible in Fullscreen Focus Mode */
 .focus-hover-zone {
   position: fixed;
   top: 0;
-  left: 0;
-  right: 0;
-  height: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, 92vw);
+  height: 22px;
   z-index: 70;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 12px;
+  padding-top: 10px;
   pointer-events: auto;
+  transition: height 180ms ease;
+}
+
+.focus-hover-zone:hover,
+.focus-hover-zone:focus-within {
+  height: 68px;
 }
 
 .focus-floating-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
+  padding: 6px 12px 6px 14px;
   border-radius: 9999px;
-  background: rgba(245, 239, 224, 0.94);
+  background: rgba(245, 239, 224, 0.96);
   border: 1px solid #d2c3a4;
-  box-shadow: 0 8px 28px rgba(24, 14, 6, 0.34);
+  box-shadow: 0 10px 30px rgba(16, 8, 4, 0.42);
   backdrop-filter: blur(8px);
   opacity: 0;
-  transform: translateY(-14px);
-  transition: opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  transform: translateY(-16px);
+  transition: opacity 200ms ease, transform 230ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .focus-hover-zone:hover .focus-floating-bar,
 .focus-floating-bar:focus-within {
   opacity: 1;
+  pointer-events: auto;
   transform: translateY(0);
 }
 
-/* Fullscreen Focus Mode expands the page cleanly and tucks away chrome */
+/* Deep calm desk vignette + centered complete open-book folio in Fullscreen Focus Mode */
+.focus-mode .lapbook-shell {
+  background:
+    radial-gradient(
+      ellipse at 50% 48%,
+      rgba(76, 50, 31, 0.48) 0%,
+      rgba(26, 16, 10, 0.97) 68%,
+      rgba(16, 9, 5, 1) 100%
+    ),
+    var(--desk-bg);
+}
+
 .focus-mode .page-stage-wrapper {
-  padding: 14px 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 40px 28px 40px;
+}
+
+/* Complete stitched hardcover leather cover peeking gently around the open book */
+.focus-book-frame {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: min(1040px, 100%);
+  height: 100%;
+  max-height: 920px;
+  padding: 13px 16px 15px 14px;
+  border-radius: 16px;
+  background-color: #362317;
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(164, 114, 72, 0.2), transparent 48%),
+    radial-gradient(circle at 82% 88%, rgba(18, 10, 6, 0.48), transparent 56%),
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='lf'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23lf)' opacity='0.11'/%3E%3C/svg%3E"),
+    linear-gradient(155deg, #4b3221 0%, #3d281a 52%, #2c1c12 100%);
+  box-shadow:
+    0 28px 72px rgba(0, 0, 0, 0.68),
+    0 10px 24px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(232, 207, 164, 0.2),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.42);
+}
+
+/* Brass dashed stitching peeking cleanly inside the leather cover rim */
+.focus-leather-stitch {
+  position: absolute;
+  inset: 6px;
+  border-radius: 11px;
+  border: 1.5px dashed rgba(212, 184, 140, 0.34);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Subtle left wing representing turned-back pages of the open book spread */
+.focus-left-spread-leaf {
+  position: relative;
+  width: 68px;
+  min-width: 68px;
+  border-radius: 10px 2px 2px 10px;
+  background:
+    linear-gradient(
+      90deg,
+      #d8c8a8 0%,
+      #ece1c8 12%,
+      #f2e8d2 62%,
+      #e2d3b5 92%,
+      #cbb893 100%
+    );
+  box-shadow:
+    -3px 0 0 -1px #d6c5a3,
+    -6px 0 0 -2px #ece0c6,
+    -9px 0 0 -3px #c8b490,
+    inset -12px 0 18px rgba(72, 48, 26, 0.16);
+  z-index: 2;
+  overflow: hidden;
+  transition: filter 160ms ease;
+}
+
+.focus-left-spread-leaf[data-has-prev='true'] {
+  cursor: pointer;
+}
+
+.focus-left-spread-leaf[data-has-prev='true']:hover {
+  filter: brightness(1.03);
+}
+
+.focus-left-spread-lines {
+  position: absolute;
+  inset: 78px 10px 44px 12px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 23px,
+    rgba(214, 199, 169, 0.55) 23px,
+    rgba(214, 199, 169, 0.55) 24px
+  );
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.focus-left-spread-depth {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(68, 46, 26, 0.12) 0%,
+    transparent 25%,
+    rgba(68, 46, 26, 0.08) 76%,
+    rgba(40, 24, 12, 0.34) 100%
+  );
+  pointer-events: none;
+}
+
+.focus-left-page-tab {
+  position: absolute;
+  bottom: 12px;
+  left: 16px;
+  font-family: var(--serif-ui);
+  font-size: 11px;
+  font-style: italic;
+  color: rgba(112, 92, 66, 0.72);
+  user-select: none;
+}
+
+/* Realistic deep center binding crease / spine valley between left & right sides */
+.focus-spine-gutter {
+  width: 10px;
+  margin-left: -4px;
+  margin-right: -4px;
+  background: linear-gradient(
+    90deg,
+    rgba(50, 32, 16, 0.05) 0%,
+    rgba(32, 18, 8, 0.38) 46%,
+    rgba(22, 12, 5, 0.44) 54%,
+    rgba(50, 32, 16, 0.06) 100%
+  );
+  z-index: 8;
+  pointer-events: none;
 }
 
 .focus-mode .page-flip-perspective {
-  max-width: 1080px;
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  z-index: 3;
+}
+
+/* Fullscreen left-edge hover zone & MY PAGES overlay leather drawer */
+.focus-left-edge-zone {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 18px;
+  z-index: 65;
+  pointer-events: auto;
+}
+
+.focus-left-edge-tab {
+  position: fixed;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 5px;
+  border-radius: 0 10px 10px 0;
+  border: 1px solid rgba(212, 184, 140, 0.42);
+  border-left: 0;
+  background: linear-gradient(180deg, #4a3222 0%, #362317 100%);
+  color: #d4b88c;
+  box-shadow: 4px 0 18px rgba(0, 0, 0, 0.42);
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 180ms ease, padding-right 180ms ease, background-color 180ms ease;
+}
+
+.focus-left-edge-tab:hover {
+  opacity: 1;
+  padding-right: 8px;
+}
+
+.focus-left-edge-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-family: var(--serif-ui);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+
+.leather-sidebar-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 262px;
+  min-width: 262px;
+  z-index: 68;
+  transform: translateX(-104%);
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 16px 0 44px rgba(10, 5, 2, 0.62);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.leather-sidebar-overlay[data-open='true'] {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Tactile bottom page-corner curl triggers (invisible until hovered) */
+.page-corner-curl {
+  position: absolute;
+  bottom: 0;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 18;
+  opacity: 0;
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-corner-next {
+  right: 0;
+  border-bottom-right-radius: 10px;
+  background: linear-gradient(
+    315deg,
+    rgba(222, 206, 174, 0.96) 0%,
+    rgba(248, 240, 224, 0.96) 44%,
+    rgba(116, 88, 54, 0.22) 50%,
+    transparent 52%
+  );
+  box-shadow: -3px -3px 10px rgba(72, 52, 28, 0.14);
+}
+
+.page-corner-prev {
+  left: 0;
+  border-bottom-left-radius: 2px;
+  background: linear-gradient(
+    45deg,
+    rgba(222, 206, 174, 0.96) 0%,
+    rgba(248, 240, 224, 0.96) 44%,
+    rgba(116, 88, 54, 0.22) 50%,
+    transparent 52%
+  );
+  box-shadow: 3px -3px 10px rgba(72, 52, 28, 0.14);
+}
+
+.page-corner-curl:hover,
+.page-corner-curl:focus-visible {
+  opacity: 1;
+  transform: scale(1.06);
+}
+
+/* Gentle settle sway when a bookmarked page enters view */
+@keyframes ribbonSway {
+  0% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  28% {
+    transform: translateY(2px) rotate(-1.6deg);
+  }
+  62% {
+    transform: translateY(1px) rotate(1.1deg);
+  }
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+}
+
+.silk-ribbon-sway[data-visible='true'] {
+  animation: ribbonSway 900ms ease-out 1;
 }
 
 /* Soft modal/popover parchment styling */
@@ -860,6 +1181,11 @@ body,
   .lapbook-toolbar,
   .leather-sidebar,
   .focus-hover-zone,
+  .focus-left-edge-zone,
+  .focus-leather-stitch,
+  .focus-left-spread-leaf,
+  .focus-spine-gutter,
+  .page-corner-curl,
   .candlelight-overlay,
   .page-stack-back,
   .page-spine-shadow,
@@ -871,6 +1197,8 @@ body,
   .lapbook-shell,
   .book-workspace,
   .page-stage-wrapper,
+  .normal-book-frame,
+  .focus-book-frame,
   .page-flip-perspective,
   .page-sheet-slot,
   .parchment-page {
