@@ -8,7 +8,9 @@ A lightweight, 100% offline-first **desktop notes application** built with **Tau
 
 - **Warm Parchment & Stitched Leather Aesthetic**
   - Top cream/parchment toolbar (`#F5EFE0`) with 3 tactile fountain-pen ink swatches: Charcoal Black (`#1C1B1A`), Royal Fountain Blue (`#1B3B6F`, default), and Oxblood Crimson (`#8B1E24`).
-  - Collapsible dark saddle-brown leather spine sidebar (`#4A3222` → `#362317`) with stitched gold border, `MY PAGES` brass header, bookmark filtering, and right-click quick pinning.
+  - Collapsible dark saddle-brown leather spine sidebar (`#4A3222` → `#362317`) with dashed brass stitching, **`MY BOOKS`** library header, inline **`+ New Book`** creator, hover `...` menu (Rename / Move to Trash), and bookmark indicators.
+  - No manual `+ New Page` button anywhere — turning past the final page/spread with **`Next >`** or **`Right Arrow` / `Ctrl+→`** auto-creates fresh blank pages seamlessly!
+  - Fullscreen mode renders a **top-down open two-page hardcover spread** (leather edges on all four sides, layered stacked paper edges on both left and right, curved center spine gutter, and two independently editable pages side-by-side).
   - Aged parchment page (`#F4ECD8`) with pure-CSS/SVG paper fiber grain, subtle radial edge vignette, pink-red vertical margin line (`#E2A4A0`), and mathematically locked horizontal ruled lines (`#D6C7A9`).
 - **5 Bundled Offline Handwriting Fonts**
   - `Caveat`, `Kalam`, `Patrick Hand`, `Shadows Into Light`, and `Dancing Script` bundled directly via `@fontsource/*` (zero internet required).
@@ -17,12 +19,13 @@ A lightweight, 100% offline-first **desktop notes application** built with **Tau
   - Hardware-accelerated CSS 3D flip (`perspective`, `transform-style: preserve-3d`, `rotateY`, dynamic spine drop-shadow, and subtle corner curl sheen) lasting `560ms` with forward (right-to-left) and backward (left-to-right) turns.
 - **Safe 100% Local Storage (Zero Cloud)**
   - **Tauri Desktop Mode:** Writes to `Documents/OldBookNotes/` via `@tauri-apps/plugin-fs` using **atomic writes** (`*.tmp` → `rename`) to prevent corruption during crashes or power loss:
-    - `pages/page-{id}.json` — Individual pages
-    - `backups/backup-{YYYY-MM-DD}.json` — Rolling daily snapshots (up to 30 kept)
-    - `trash/page-{id}.json` — Soft-deleted pages with one-click Restore
+    - `books/{bookId}.json` — One self-contained file per Book / Notebook (`id`, `title`, `createdAt`, `updatedAt`, `currentSpreadIndex`, `pages[]`)
+    - `backups/backup-{YYYY-MM-DD}.json` — Rolling daily library snapshots (up to 30 kept)
+    - `trash/{bookId}.json` — Soft-deleted books with one-click Restore
     - `settings.json` — Preferences & initialization marker
-  - **Browser Dev Fallback:** Cleanly uses **IndexedDB** (with `localStorage` tertiary fallback) when running outside Tauri during development or browser preview.
-  - **Exports:** Single page or full notebook to **Printable PDF**, **Markdown (`.md`)**, or **JSON backup**.
+  - **Seamless Legacy Migration:** Existing single-notebook `pages/page-*.json` or IndexedDB v1 pages automatically migrate into `"My First Notebook"`.
+  - **Browser Dev Fallback:** Cleanly uses **IndexedDB** (v2, with `localStorage` tertiary fallback) when running outside Tauri during development or browser preview.
+  - **Exports:** Current page, current book, or entire library to **Printable PDF**, **Markdown (`.md`)**, or **JSON backup**.
 - **Tasteful Old-Book Comforts**
   - Synthesized **Web Audio API** page-turn paper rustle, nib whisper, ink tap, and silk ribbon swish (zero external audio files, mute toggle in toolbar).
   - Drop-down **crimson silk ribbon bookmark** at the top-right edge of pinned pages.
@@ -37,18 +40,17 @@ A lightweight, 100% offline-first **desktop notes application** built with **Tau
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+N` | Create a new page (with 3D flip) |
-| `Ctrl+F` | Open live search modal |
+| `Ctrl+F` | Search across all books and pages |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` | Bold / Italic / Underline |
 | `Alt+1` / `Alt+2` / `Alt+3` | Switch to Black / Blue / Red ink |
-| `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / Next page |
-| `Alt+Left` / `Alt+Right` | Previous / Next page |
-| `Ctrl+Left` / `Ctrl+Right` | Previous / Next page (works even while editing) |
-| `ArrowLeft` / `ArrowRight` | Previous / Next page when outside text inputs (moves caret inside editor) |
-| `PageUp` / `PageDown` | Previous / Next page |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / Next page or spread |
+| `Alt+Left` / `Alt+Right` | Previous / Next page or spread |
+| `Ctrl+Left` / `Ctrl+Right` | Previous / Next page or spread (auto-creates past end!) |
+| `ArrowLeft` / `ArrowRight` | Previous / Next page or spread when outside text inputs |
+| `PageUp` / `PageDown` | Previous / Next page or spread |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo edits |
-| `F11` | Toggle Fullscreen Focus Mode |
-| `Esc` | Close modal/popover or exit Focus Mode |
+| `F11` | Toggle Fullscreen Two-Page Hardcover Spread |
+| `Esc` | Close modal / popover / `MY BOOKS` drawer or exit Fullscreen |
 
 ---
 

@@ -3,6 +3,7 @@ import { formatDateStamp } from '../constants/notebookConfig';
 import { storageService } from '../services/storageService';
 import type {
   BackupSnapshot,
+  NotebookBook,
   NotebookPage,
   StorageInfo,
 } from '../types/notebook';
@@ -16,16 +17,17 @@ import {
 
 interface SaveInfoPopoverProps {
   open: boolean;
+  activeBook: NotebookBook;
   activePage: NotebookPage;
-  pages: NotebookPage[];
-  trash: NotebookPage[];
+  books: NotebookBook[];
+  trash: NotebookBook[];
   backups: BackupSnapshot[];
   storageInfo: StorageInfo;
   onClose: () => void;
   onCreateBackup: () => Promise<void>;
   onRestoreBackup: (snapshot: BackupSnapshot) => Promise<void>;
-  onRestoreTrash: (page: NotebookPage) => Promise<void>;
-  onDeleteTrashPermanently: (pageId: string) => Promise<void>;
+  onRestoreTrash: (book: NotebookBook) => Promise<void>;
+  onDeleteTrashPermanently: (bookId: string) => Promise<void>;
   onEmptyTrash: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -34,13 +36,14 @@ type PopoverTab = 'storage' | 'backups' | 'trash';
 
 /**
  * Popover anchored beneath the sage-green `Safe Local Auto-Save` badge.
- * Exposes local folder status, one-click exports (Printable PDF, Markdown, JSON),
- * rolling daily backup snapshots, and the Safe Trash Bin with recovery.
+ * Exposes local folder status (`books/`), single-page / current-book / full-library
+ * exports, rolling daily backup snapshots, and the Safe Trash Bin for deleted books.
  */
 export function SaveInfoPopover({
   open,
+  activeBook,
   activePage,
-  pages,
+  books,
   trash,
   backups,
   storageInfo,
@@ -74,11 +77,10 @@ export function SaveInfoPopover({
       }}
     >
       <div
-        className="parchment-popover absolute top-[58px] right-3 w-[388px] max-w-[calc(100vw-24px)] rounded-xl overflow-hidden"
+        className="parchment-popover absolute top-[58px] right-3 w-[396px] max-w-[calc(100vw-24px)] rounded-xl overflow-hidden"
         role="dialog"
-        aria-label="Local storage, backups, and exports"
+        aria-label="Local storage, backups, exports, and trash bin"
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#d6c7a9]">
           <div className="flex items-center gap-2 text-[#365740]">
             <ShieldCheckIcon size={16} />
@@ -91,7 +93,7 @@ export function SaveInfoPopover({
               </h3>
               <p className="m-0 text-[11px] text-[#5e6e60]">
                 {storageInfo.mode === 'tauri-fs'
-                  ? 'Atomic .tmp → rename disk writes'
+                  ? 'Atomic .tmp → rename per-book files'
                   : 'Browser offline preview fallback active'}
               </p>
             </div>
@@ -106,7 +108,6 @@ export function SaveInfoPopover({
           </button>
         </div>
 
-        {/* Navigation tabs */}
         <div className="flex border-b border-[#d6c7a9] bg-[#efe5ce]/70 text-[12px] font-semibold">
           {(
             [
@@ -130,7 +131,6 @@ export function SaveInfoPopover({
           ))}
         </div>
 
-        {/* Tab content */}
         <div className="p-4 max-h-[380px] overflow-y-auto space-y-3 text-[12.5px]">
           {tab === 'storage' && (
             <>
@@ -141,7 +141,12 @@ export function SaveInfoPopover({
                 <div className="mt-1 font-mono text-[11.5px] text-[#2e241a] break-all">
                   {storageInfo.locationLabel}
                 </div>
-                <div className="mt-2 flex items-center gap-3 text-[11.5px] text-[#5e5140]">
+                <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[#5e5140]">
+                  <span>
+                    {storageInfo.bookCount}{' '}
+                    {storageInfo.bookCount === 1 ? 'book' : 'books'}
+                  </span>
+                  <span>•</span>
                   <span>
                     {storageInfo.pageCount}{' '}
                     {storageInfo.pageCount === 1 ? 'page' : 'pages'}
@@ -157,8 +162,8 @@ export function SaveInfoPopover({
                 {storageInfo.mode !== 'tauri-fs' && (
                   <p className="m-0 mt-2 text-[11px] text-[#6d5b44] leading-snug">
                     Running in browser preview mode. In the packaged Tauri desktop
-                    app, every page saves straight to{' '}
-                    <code>Documents/OldBookNotes/pages/</code>.
+                    app, each book saves straight to{' '}
+                    <code>Documents/OldBookNotes/books/{'{bookId}'}.json</code>.
                   </p>
                 )}
               </div>
@@ -174,7 +179,7 @@ export function SaveInfoPopover({
                     onClick={() => {
                       storageService.exportAsPrintablePdf(
                         [activePage],
-                        activePage.heading || `LapBook Page ${activePage.pageNumber}`
+                        `${activeBook.title} — Page ${activePage.pageNumber}`
                       );
                       onNotify('Opened printable PDF view for current page');
                     }}
@@ -188,7 +193,10 @@ export function SaveInfoPopover({
                     disabled={busy}
                     onClick={() =>
                       void runAction(async () => {
-                        const saved = await storageService.exportPageAsMarkdown(activePage);
+                        const saved = await storageService.exportPageAsMarkdown(
+                          activeBook.title,
+                          activePage
+                        );
                         if (saved) onNotify('Exported current page as Markdown');
                       })
                     }
@@ -202,7 +210,7 @@ export function SaveInfoPopover({
 
               <div className="space-y-2 pt-1">
                 <div className="text-[11px] uppercase tracking-wider font-semibold text-[#7c6b53]">
-                  Export Entire Notebook
+                  Export Book / Library
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
@@ -210,35 +218,35 @@ export function SaveInfoPopover({
                     disabled={busy}
                     onClick={() => {
                       storageService.exportAsPrintablePdf(
-                        pages,
-                        'LapBook — Complete Notebook'
+                        activeBook.pages,
+                        activeBook.title
                       );
-                      onNotify('Opened printable PDF view for notebook');
+                      onNotify(`Opened printable PDF for "${activeBook.title}"`);
                     }}
                     className="px-2 py-2 rounded-md border border-[#cbb99a] bg-[#faf5e8] text-[#352a1e] hover:bg-[#ebe0c6] cursor-pointer font-medium text-[11.5px]"
                   >
-                    All PDF
+                    Book PDF
                   </button>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() =>
                       void runAction(async () => {
-                        const saved = await storageService.exportNotebookAsMarkdown(pages);
-                        if (saved) onNotify('Exported notebook as Markdown');
+                        const saved = await storageService.exportBookAsMarkdown(activeBook);
+                        if (saved) onNotify(`Exported "${activeBook.title}" as Markdown`);
                       })
                     }
                     className="px-2 py-2 rounded-md border border-[#cbb99a] bg-[#faf5e8] text-[#352a1e] hover:bg-[#ebe0c6] cursor-pointer font-medium text-[11.5px]"
                   >
-                    All .md
+                    Book .md
                   </button>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() =>
                       void runAction(async () => {
-                        const saved = await storageService.exportNotebookAsJson(pages);
-                        if (saved) onNotify('Exported full JSON backup');
+                        const saved = await storageService.exportLibraryAsJson(books);
+                        if (saved) onNotify('Exported entire library JSON backup');
                       })
                     }
                     className="px-2 py-2 rounded-md border border-[#cbb99a] bg-[#faf5e8] text-[#352a1e] hover:bg-[#ebe0c6] cursor-pointer font-medium text-[11.5px]"
@@ -282,7 +290,8 @@ export function SaveInfoPopover({
                           {snap.label}
                         </div>
                         <div className="text-[11px] text-[#7c6b53]">
-                          {snap.pageCount} {snap.pageCount === 1 ? 'page' : 'pages'}
+                          {snap.bookCount} {snap.bookCount === 1 ? 'book' : 'books'} ·{' '}
+                          {snap.totalPages} {snap.totalPages === 1 ? 'page' : 'pages'}
                         </div>
                       </div>
                       <button
@@ -310,7 +319,7 @@ export function SaveInfoPopover({
             <>
               <div className="flex items-center justify-between gap-2">
                 <p className="m-0 text-[11.5px] text-[#5e5140]">
-                  Deleted pages stay safely recoverable here.
+                  Deleted books stay safely recoverable here.
                 </p>
                 {trash.length > 0 && (
                   <button
@@ -330,17 +339,18 @@ export function SaveInfoPopover({
                 </p>
               ) : (
                 <ul className="m-0 p-0 list-none space-y-1.5">
-                  {trash.map((item) => (
+                  {trash.map((book) => (
                     <li
-                      key={item.id}
+                      key={book.id}
                       className="flex items-center justify-between gap-2 rounded-lg border border-[#d6c7a9] bg-[#faf5e8] px-3 py-2"
                     >
                       <div className="min-w-0">
                         <div className="text-[12.5px] font-semibold text-[#352a1e] truncate">
-                          {item.heading.trim() || `Untitled Page ${item.pageNumber}`}
+                          {book.title}
                         </div>
                         <div className="text-[11px] text-[#7c6b53]">
-                          Removed {item.deletedAt ? formatDateStamp(item.deletedAt) : 'recently'}
+                          {book.pages.length} {book.pages.length === 1 ? 'page' : 'pages'} · Removed{' '}
+                          {book.deletedAt ? formatDateStamp(book.deletedAt) : 'recently'}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -349,7 +359,7 @@ export function SaveInfoPopover({
                           disabled={busy}
                           onClick={() =>
                             void runAction(async () => {
-                              await onRestoreTrash(item);
+                              await onRestoreTrash(book);
                             })
                           }
                           className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#365740]/40 text-[#365740] hover:bg-[#e7efe5] text-[11px] font-semibold cursor-pointer bg-transparent"
@@ -362,12 +372,12 @@ export function SaveInfoPopover({
                           disabled={busy}
                           onClick={() =>
                             void runAction(async () => {
-                              await onDeleteTrashPermanently(item.id);
+                              await onDeleteTrashPermanently(book.id);
                             })
                           }
                           className="p-1 rounded text-[#8b1e24]/75 hover:text-[#8b1e24] hover:bg-[#f7e4e4] cursor-pointer bg-transparent border-0"
                           title="Delete permanently"
-                          aria-label="Delete permanently"
+                          aria-label="Delete book permanently"
                         >
                           <TrashIcon size={13} />
                         </button>

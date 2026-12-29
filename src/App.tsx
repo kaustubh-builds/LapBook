@@ -17,24 +17,27 @@ import { soundEffects } from './services/soundEffects';
 import type { ActiveFormattingState, FontId, InkId } from './types/notebook';
 
 /**
- * LapBook — Root Application Shell.
+ * LapBook — Multi-Book Root Application Shell.
  *
  * Composes:
- *  - Top warm parchment `Toolbar` (collapses cleanly in Fullscreen Focus Mode)
- *  - Minimal top hover pill bar (`FocusFloatingBar`) in Fullscreen Focus Mode
- *  - Stitched saddle-brown `LeatherSidebar` (docks as left hover drawer in fullscreen)
- *  - Hardware-accelerated 3D `PageFlipStage` framed as an open book spread in fullscreen
- *  - Live `SearchModal` (`Ctrl+F`), `SaveInfoPopover` (backups/exports/trash),
+ *  - Top warm parchment `Toolbar` (collapses cleanly in Fullscreen mode)
+ *  - Auto-hiding minimal floating top bar (`FocusFloatingBar`) in Fullscreen
+ *  - Stitched leather **`MY BOOKS`** spine sidebar (docks as left hover drawer in Fullscreen)
+ *  - Hardware-accelerated 3D `PageFlipStage`:
+ *      * Single writable parchment sheet in normal view
+ *      * Realistic top-down open two-page hardcover spread in Fullscreen
+ *  - Cross-book `SearchModal` (`Ctrl+F`), `SaveInfoPopover` (backups/exports/trash),
  *    optional Evening Candlelight amber overlay, and transient Undo toast.
  */
 export default function App() {
   const nb = useNotebook();
-  const pageRef = useRef<BookPageHandle | null>(null);
+  const singlePageRef = useRef<BookPageHandle | null>(null);
+  const leftPageRef = useRef<BookPageHandle | null>(null);
+  const rightPageRef = useRef<BookPageHandle | null>(null);
   const drawerCloseTimerRef = useRef<number | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [savePopoverOpen, setSavePopoverOpen] = useState(false);
-  /** Controls the left-edge `MY PAGES` overlay drawer inside Fullscreen Focus Mode. */
   const [focusSidebarOpen, setFocusSidebarOpen] = useState(false);
   const [formatting, setFormatting] = useState<ActiveFormattingState>({
     bold: false,
@@ -42,11 +45,8 @@ export default function App() {
     underline: false,
   });
 
-  // Always start fullscreen with the leather drawer tucked away cleanly.
   useEffect(() => {
-    if (!nb.isFullscreen) {
-      setFocusSidebarOpen(false);
-    }
+    if (!nb.isFullscreen) setFocusSidebarOpen(false);
   }, [nb.isFullscreen]);
 
   useEffect(() => {
@@ -56,6 +56,12 @@ export default function App() {
       }
     };
   }, []);
+
+  /** Returns the handle for whichever page currently holds editing focus. */
+  const getFocusedPageHandle = useCallback((): BookPageHandle | null => {
+    if (!nb.isFullscreen) return singlePageRef.current;
+    return nb.activeSide === 'right' ? rightPageRef.current : leftPageRef.current;
+  }, [nb.activeSide, nb.isFullscreen]);
 
   const openFocusSidebar = useCallback(() => {
     if (drawerCloseTimerRef.current !== null) {
@@ -69,64 +75,64 @@ export default function App() {
     if (drawerCloseTimerRef.current !== null) {
       window.clearTimeout(drawerCloseTimerRef.current);
     }
-    // Brief grace delay prevents accidental tucking as the pointer crosses the border.
     drawerCloseTimerRef.current = window.setTimeout(() => {
       setFocusSidebarOpen(false);
       drawerCloseTimerRef.current = null;
     }, 180);
   }, []);
 
-  /** Selects a fountain-pen ink color, recoloring selection or arming next typed text. */
+  /** Selects a fountain-pen ink color on the active page (or active spread half). */
   const handleSelectInk = useCallback(
     (inkId: InkId) => {
       soundEffects.playInkSelect();
-      nb.updateActivePage({ inkColor: inkId }, false);
-      pageRef.current?.applyInkColor(inkId);
+      nb.updateFocusedPage({ inkColor: inkId }, false);
+      getFocusedPageHandle()?.applyInkColor(inkId);
     },
-    [nb]
+    [getFocusedPageHandle, nb]
   );
 
   const handleSelectFont = useCallback(
     (fontId: FontId) => {
-      nb.updateActivePage({ font: fontId }, true);
+      nb.updateFocusedPage({ font: fontId }, true);
     },
     [nb]
   );
 
   const handleStepFontSize = useCallback(
     (delta: number) => {
-      if (!nb.activePage) return;
+      if (!nb.focusedPage) return;
       const next = Math.max(
         FONT_SIZE_MIN,
-        Math.min(FONT_SIZE_MAX, nb.activePage.fontSize + delta * (FONT_SIZE_STEP / 2))
+        Math.min(FONT_SIZE_MAX, nb.focusedPage.fontSize + delta * (FONT_SIZE_STEP / 2))
       );
-      if (next !== nb.activePage.fontSize) {
-        nb.updateActivePage({ fontSize: next }, true);
+      if (next !== nb.focusedPage.fontSize) {
+        nb.updateFocusedPage({ fontSize: next }, true);
       }
     },
     [nb]
   );
 
-  const handleFormat = useCallback((cmd: 'bold' | 'italic' | 'underline') => {
-    pageRef.current?.applyFormat(cmd);
-    if (pageRef.current) {
-      setFormatting(pageRef.current.readFormattingState());
-    }
-  }, []);
+  const handleFormat = useCallback(
+    (cmd: 'bold' | 'italic' | 'underline') => {
+      const handle = getFocusedPageHandle();
+      handle?.applyFormat(cmd);
+      if (handle) setFormatting(handle.readFormattingState());
+    },
+    [getFocusedPageHandle]
+  );
 
   /**
-   * Global keyboard shortcut listener:
-   *  - F11:                        Toggle Fullscreen Focus Mode
-   *  - Esc:                        Close Search -> Popover -> Focus Drawer -> Exit Fullscreen
-   *  - Ctrl+N:                     Create a new blank page (with 3D flip)
-   *  - Ctrl+F:                     Open quick live search
-   *  - Ctrl+B / Ctrl+I / Ctrl+U:   Bold / Italic / Underline inside body
-   *  - Alt+1 / Alt+2 / Alt+3:      Switch Black / Blue / Red fountain ink
-   *  - Ctrl+ArrowLeft / Right:     ALWAYS turn pages (even while writing in heading/body)
-   *  - Ctrl+PageUp / PageDown:     ALWAYS turn pages
-   *  - Alt+ArrowLeft / Right:      ALWAYS turn pages
-   *  - ArrowLeft/Right, PgUp/PgDn: Turn pages when NOT focused inside editor/heading/search;
-   *                                inside inputs, ArrowLeft/Right keep moving text caret normally.
+   * Global keyboard shortcuts:
+   *  - F11:                        Toggle Fullscreen Two-Page Hardcover Spread
+   *  - Esc:                        Close Search -> Popover -> Books Drawer -> Exit Fullscreen
+   *  - Ctrl+F:                     Cross-book live search
+   *  - Ctrl+B / I / U:             Bold / Italic / Underline inside body
+   *  - Alt+1 / Alt+2 / Alt+3:      Switch Black / Blue / Red ink
+   *  - Ctrl+ArrowLeft / Right:     ALWAYS turn pages/spreads (auto-creates past end!)
+   *  - Ctrl+PageUp / PageDown:     ALWAYS turn pages/spreads
+   *  - Alt+ArrowLeft / Right:      ALWAYS turn pages/spreads
+   *  - ArrowLeft/Right, PgUp/PgDn: Turn pages/spreads when NOT inside an input/editor
+   *                                (inside editor, plain arrows move cursor normally).
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -165,10 +171,8 @@ export default function App() {
         return;
       }
 
-      // Leave keyboard arrows to the Search modal when it owns focus.
       if (searchOpen) return;
 
-      // Instant ink switching with Alt+1 (Black), Alt+2 (Blue), Alt+3 (Red)
       if (e.altKey && !mod) {
         if (e.key === '1') {
           e.preventDefault();
@@ -197,12 +201,6 @@ export default function App() {
         }
       }
 
-      if (mod && key === 'n') {
-        e.preventDefault();
-        void nb.createNewPage();
-        return;
-      }
-
       if (mod && key === 'f') {
         e.preventDefault();
         setSavePopoverOpen(false);
@@ -210,16 +208,13 @@ export default function App() {
         return;
       }
 
-      // Formatting shortcuts work smoothly inside the notebook page body.
       if (mod && (key === 'b' || key === 'i' || key === 'u') && target?.isContentEditable) {
         e.preventDefault();
         handleFormat(key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline');
         return;
       }
 
-      // Page-turn navigation:
-      // 1) Ctrl+ArrowLeft / Ctrl+ArrowRight and Ctrl+PageUp / Ctrl+PageDown
-      //    ALWAYS flip pages with the 3D animation (even while writing).
+      // Turning past the final page/spread via Ctrl+ArrowRight auto-creates fresh pages.
       if (mod && !e.shiftKey && !e.altKey) {
         if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
           e.preventDefault();
@@ -233,8 +228,6 @@ export default function App() {
         }
       }
 
-      // 2) Plain ArrowLeft / ArrowRight / PageUp / PageDown flip pages when focus
-      //    is outside text inputs so cursor movement while editing stays natural.
       if (!mod && !e.altKey && !e.shiftKey && !isEditable) {
         if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
           e.preventDefault();
@@ -252,8 +245,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [focusSidebarOpen, handleFormat, handleSelectInk, nb, savePopoverOpen, searchOpen]);
 
-  // Brief warm parchment splash while storage initializes.
-  if (nb.loading || !nb.activePage) {
+  if (nb.loading || !nb.activeBook || !nb.activeSinglePage || !nb.focusedPage) {
     return (
       <div className="w-full h-full flex items-center justify-center bg-[#2a1c13] text-[#d4b88c]">
         <div className="text-center space-y-2">
@@ -263,7 +255,7 @@ export default function App() {
           >
             LAPBOOK
           </div>
-          <p className="text-xs opacity-75 m-0">Opening your notebook…</p>
+          <p className="text-xs opacity-75 m-0">Opening your bookshelf…</p>
         </div>
       </div>
     );
@@ -276,12 +268,11 @@ export default function App() {
       }`}
     >
       <div className="lapbook-shell">
-        {/* Top parchment toolbar collapses out of view during Fullscreen Focus Mode */}
         {!nb.isFullscreen && (
           <Toolbar
-            activePage={nb.activePage}
-            pageIndex={Math.max(0, nb.activeIndex)}
-            totalPages={nb.pages.length}
+            activePage={nb.focusedPage}
+            pageIndex={nb.currentPageIndex}
+            totalPages={nb.activeBook.pages.length}
             sidebarCollapsed={nb.settings.sidebarCollapsed}
             candlelightMode={nb.settings.candlelightMode}
             soundMuted={nb.settings.soundMuted}
@@ -299,8 +290,8 @@ export default function App() {
             onSelectFont={handleSelectFont}
             onStepFontSize={handleStepFontSize}
             onFormat={handleFormat}
-            onUndo={() => void nb.undoActivePage()}
-            onRedo={() => void nb.redoActivePage()}
+            onUndo={() => void nb.undoFocusedPage()}
+            onRedo={() => void nb.redoFocusedPage()}
             onBack={nb.goBack}
             onNext={nb.goNext}
             onToggleBookmark={() => void nb.toggleBookmark()}
@@ -325,12 +316,15 @@ export default function App() {
           />
         )}
 
-        {/* Minimal auto-hiding top hover pill bar in Fullscreen Focus Mode */}
+        {/* Minimal auto-hiding top hover pill bar in Fullscreen Two-Page Spread mode */}
         {nb.isFullscreen && (
           <FocusFloatingBar
-            activePage={nb.activePage}
-            pageIndex={Math.max(0, nb.activeIndex)}
-            totalPages={nb.pages.length}
+            bookTitle={nb.activeBook.title}
+            focusedPage={nb.focusedPage}
+            leftPageNumber={nb.leftPageIndex + 1}
+            rightPageNumber={nb.rightPageIndex + 1}
+            totalPages={nb.activeBook.pages.length}
+            canGoBack={nb.currentSpreadIndex > 0}
             onSelectInk={handleSelectInk}
             onBack={nb.goBack}
             onNext={nb.goNext}
@@ -338,7 +332,7 @@ export default function App() {
           />
         )}
 
-        {/* Left-edge hover zone & MY PAGES grip tab during Fullscreen Focus Mode */}
+        {/* Left-edge hover zone & MY BOOKS overlay drawer in Fullscreen mode */}
         {nb.isFullscreen && (
           <div
             className="focus-left-edge-zone"
@@ -350,112 +344,114 @@ export default function App() {
                 type="button"
                 onClick={openFocusSidebar}
                 className="focus-left-edge-tab"
-                title="Hover or click to open MY PAGES without leaving fullscreen"
-                aria-label="Open saved pages drawer"
+                title="Hover or click to switch books without leaving fullscreen"
+                aria-label="Open MY BOOKS drawer"
               >
-                <span className="focus-left-edge-label">MY PAGES</span>
+                <span className="focus-left-edge-label">MY BOOKS</span>
                 <ChevronRightIcon size={12} />
               </button>
             )}
 
             <LeatherSidebar
-              pages={nb.pages}
-              activePageId={nb.activePage.id}
+              books={nb.books}
+              activeBookId={nb.activeBook.id}
               collapsed={false}
               overlayMode
               overlayOpen={focusSidebarOpen}
-              onSelectPage={(id) => {
-                nb.navigateToPage(id);
+              onSelectBook={(id) => {
+                void nb.selectBook(id);
                 setFocusSidebarOpen(false);
               }}
-              onNewPage={() => {
-                void nb.createNewPage();
+              onCreateBook={(title) => {
+                void nb.createBook(title);
                 setFocusSidebarOpen(false);
               }}
-              onToggleBookmark={(id) => void nb.toggleBookmark(id)}
-              onDeletePage={(id) => void nb.deletePage(id)}
+              onRenameBook={(id, title) => void nb.renameBook(id, title)}
+              onDeleteBook={(id) => void nb.deleteBook(id)}
               onToggleCollapse={() => setFocusSidebarOpen(false)}
             />
           </div>
         )}
 
-        {/* Main open-book workspace: stitched leather spine + aged parchment stage */}
         <div className="book-workspace">
           {!nb.isFullscreen && (
             <LeatherSidebar
-              pages={nb.pages}
-              activePageId={nb.activePage.id}
+              books={nb.books}
+              activeBookId={nb.activeBook.id}
               collapsed={nb.settings.sidebarCollapsed}
-              onSelectPage={(id) => nb.navigateToPage(id)}
-              onNewPage={() => void nb.createNewPage()}
-              onToggleBookmark={(id) => void nb.toggleBookmark(id)}
-              onDeletePage={(id) => void nb.deletePage(id)}
+              onSelectBook={(id) => void nb.selectBook(id)}
+              onCreateBook={(title) => void nb.createBook(title)}
+              onRenameBook={(id, title) => void nb.renameBook(id, title)}
+              onDeleteBook={(id) => void nb.deleteBook(id)}
               onToggleCollapse={() => nb.updateSettings({ sidebarCollapsed: true })}
             />
           )}
 
-          {/* Subtle leather pull-tab appears when normal sidebar is tucked away */}
           {!nb.isFullscreen && nb.settings.sidebarCollapsed && (
             <button
               type="button"
               onClick={() => nb.updateSettings({ sidebarCollapsed: false })}
               className="fixed left-0 top-1/2 -translate-y-1/2 z-30 flex items-center justify-center w-6 h-16 rounded-r-lg border border-l-0 border-[#d4b88c]/45 bg-[#3e291b] text-[#d4b88c] hover:w-7 hover:bg-[#4a3222] shadow-lg transition-all cursor-pointer"
-              title="Open stitched leather sidebar"
-              aria-label="Expand pages sidebar"
+              title="Open MY BOOKS sidebar"
+              aria-label="Expand books sidebar"
             >
               <ChevronRightIcon size={14} />
             </button>
           )}
 
-          {/* 3D CSS Page-Flip Stage (framed as a complete hardcover spread in fullscreen) */}
           <PageFlipStage
-            ref={pageRef}
-            activePage={nb.activePage}
-            pageIndex={Math.max(0, nb.activeIndex)}
-            totalPages={nb.pages.length}
+            singlePage={nb.activeSinglePage}
+            singlePageIndex={nb.currentPageIndex}
+            leftSpreadPage={nb.leftSpreadPage}
+            rightSpreadPage={nb.rightSpreadPage}
+            leftPageIndex={nb.leftPageIndex}
+            rightPageIndex={nb.rightPageIndex}
+            totalPages={nb.activeBook.pages.length}
             isFullscreen={nb.isFullscreen}
             flipTransition={nb.flipTransition}
-            onUpdate={nb.updateActivePage}
-            onToggleBookmark={() => void nb.toggleBookmark()}
+            singlePageRef={singlePageRef}
+            leftPageRef={leftPageRef}
+            rightPageRef={rightPageRef}
+            onFocusSide={nb.setActiveSide}
+            onUpdatePage={nb.updatePageById}
+            onToggleBookmark={(pageId) => void nb.toggleBookmark(pageId)}
             onFormattingChange={setFormatting}
-            onUndo={nb.undoActivePage}
-            onRedo={nb.redoActivePage}
+            onUndo={nb.undoFocusedPage}
+            onRedo={nb.redoFocusedPage}
             onBack={nb.goBack}
             onNext={nb.goNext}
           />
         </div>
       </div>
 
-      {/* Evening "Candlelight" amber warmth filter layer */}
       <div className="candlelight-overlay" aria-hidden="true" />
 
-      {/* Live search modal (Ctrl+F) */}
       <SearchModal
         open={searchOpen}
-        pages={nb.pages}
-        activePageId={nb.activePage.id}
+        books={nb.books}
+        activeBookId={nb.activeBook.id}
+        activePageId={nb.focusedPage.id}
         onClose={() => setSearchOpen(false)}
-        onJumpToPage={(id) => nb.navigateToPage(id)}
+        onJumpToBookPage={(bookId, pageIdx) => void nb.jumpToBookPage(bookId, pageIdx)}
       />
 
-      {/* Safe Local Auto-Save popover: folder path, backups, exports, trash bin */}
       <SaveInfoPopover
         open={savePopoverOpen}
-        activePage={nb.activePage}
-        pages={nb.pages}
+        activeBook={nb.activeBook}
+        activePage={nb.focusedPage}
+        books={nb.books}
         trash={nb.trash}
         backups={nb.backups}
         storageInfo={nb.storageInfo}
         onClose={() => setSavePopoverOpen(false)}
         onCreateBackup={nb.createManualBackup}
         onRestoreBackup={nb.restoreBackupSnapshot}
-        onRestoreTrash={(page) => nb.restoreTrashedPage(page, true)}
+        onRestoreTrash={(book) => nb.restoreTrashedBook(book, true)}
         onDeleteTrashPermanently={nb.permanentlyDeleteTrash}
         onEmptyTrash={nb.emptyTrash}
         onNotify={(msg) => nb.showToast(msg)}
       />
 
-      {/* Subtle transient toast with optional one-click Undo action */}
       {nb.toast && (
         <div
           key={nb.toast.id}

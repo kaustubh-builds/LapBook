@@ -102,7 +102,6 @@ export function Toolbar({
   onToggleSavePopover,
 }: ToolbarProps) {
   const canGoBack = pageIndex > 0;
-  const canGoNext = pageIndex >= 0 && pageIndex < totalPages - 1;
 
   return (
     <header className="lapbook-toolbar" role="toolbar" aria-label="Notebook toolbar">
@@ -336,8 +335,11 @@ export function Toolbar({
             type="button"
             className="toolbar-icon-btn text-[12px] font-medium gap-0.5 px-1.5"
             onClick={onNext}
-            disabled={!canGoNext}
-            title="Next page (Ctrl+Right)"
+            title={
+              pageIndex >= totalPages - 1
+                ? 'Next page — auto-creates a fresh blank page (Ctrl+→)'
+                : 'Next page (Ctrl+→)'
+            }
             aria-label="Next page"
           >
             <span className="hidden 2xl:inline">Next</span>
