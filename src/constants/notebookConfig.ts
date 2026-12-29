@@ -190,7 +190,7 @@ export function toLocalDateKey(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-/** Creates a single clean blank parchment page ready for handwriting. */
+/** Creates a single clean blank parchment page defaulting heading to `page-{N}` in bold fountain blue. */
 export function createBlankPage(
   pageNumber: number,
   overrides: Partial<NotebookPage> = {}
@@ -200,12 +200,12 @@ export function createBlankPage(
   return {
     id: createPageId(),
     pageNumber,
-    heading: '',
+    heading: overrides.heading ?? `page-${pageNumber}`,
     bodyHtmlOrBlocks: '',
     font: DEFAULT_FONT_ID,
     fontSize: DEFAULT_FONT_SIZE,
     inkColor: ink,
-    headingInk: overrides.headingInk ?? ink,
+    headingInk: overrides.headingInk ?? DEFAULT_INK_ID,
     bookmarked: false,
     createdAt: now,
     updatedAt: now,
@@ -234,8 +234,8 @@ export function createNewBook(
     currentSpreadIndex: 0,
     currentPageIndex: 0,
     pages: [
-      createBlankPage(1, { font, fontSize, inkColor, headingInk: inkColor }),
-      createBlankPage(2, { font, fontSize, inkColor, headingInk: inkColor }),
+      createBlankPage(1, { font, fontSize, inkColor, headingInk: DEFAULT_INK_ID }),
+      createBlankPage(2, { font, fontSize, inkColor, headingInk: DEFAULT_INK_ID }),
     ],
   };
 }
@@ -261,17 +261,17 @@ export function createStarterBooks(): NotebookBook[] {
       {
         id: 'welcome-001',
         pageNumber: 1,
-        heading: 'Welcome to LapBook',
+        heading: 'page-1',
         bodyHtmlOrBlocks: [
-          '<div><span style="color: rgb(27, 59, 111);">Some thoughts deserve a quiet corner—no feeds, no cloud sync, just warm parchment and ink.</span></div>',
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">Some thoughts deserve a quiet corner—no feeds, no cloud sync, just warm parchment and ink.</span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(27, 59, 111);">Pick a fountain-pen swatch above to write in <b>classic royal blue</b>, </span><span style="color: rgb(28, 27, 26);"><b>soft charcoal black</b></span><span style="color: rgb(27, 59, 111);">, or </span><span style="color: rgb(139, 30, 36);"><b>deep oxblood red</b></span><span style="color: rgb(27, 59, 111);">. Select any phrase to recolor it, or press <b>Alt+1 / 2 / 3</b> mid-sentence.</span></div>',
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">Pick a fountain-pen swatch above to write in <b>classic royal blue</b>, </span><span style="color: rgb(28, 27, 26); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;"><b>soft charcoal black</b></span><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">, or </span><span style="color: rgb(139, 30, 36); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;"><b>deep oxblood red</b></span><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">. Changing ink, font, or size only affects newly typed or selected text!</span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(27, 59, 111);">Each book on the leather spine saves locally at </span><span style="color: rgb(28, 27, 26);"><i>Documents/OldBookNotes/books/</i></span><span style="color: rgb(27, 59, 111);"> with atomic writes and daily backups.</span></div>',
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">Each book on the leather spine saves locally at </span><span style="color: rgb(28, 27, 26); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;"><i>Documents/OldBookNotes/books/</i></span><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;"> with atomic writes and daily backups.</span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(27, 59, 111);"><u>Effortless page turns:</u></span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">• Turn with <b>Next &gt;</b> or <b>Ctrl+→</b> — reaching the end auto-creates a fresh blank page!</span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">• Press <b>F11</b> to open the full two-page hardcover spread.</span></div>',
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;"><u>Effortless page turns:</u></span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">• Turn with <b>Next &gt;</b> or <b>Ctrl+→</b> — reaching the end auto-creates a fresh blank page!</span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.caveat.cssFamily}; font-size: 24px;">• Press <b>F11</b> to open the full two-page hardcover spread.</span></div>`,
         ].join(''),
         font: 'caveat',
         fontSize: 24,
@@ -284,20 +284,20 @@ export function createStarterBooks(): NotebookBook[] {
       {
         id: 'notes-002',
         pageNumber: 2,
-        heading: 'Quiet Morning Ideas',
+        heading: 'page-2',
         bodyHtmlOrBlocks: [
-          '<div><span style="color: rgb(28, 27, 26);">Sketching out a calmer desk routine before the inbox opens:</span></div>',
+          `<div><span style="color: rgb(28, 27, 26); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;">Sketching out a calmer desk routine before the inbox opens:</span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(27, 59, 111);">1. Twenty minutes of handwritten planning with coffee.</span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">2. One clear priority underlined in crimson before noon.</span></div>',
-          '<div><span style="color: rgb(139, 30, 36);"><u>Reminder: keep ideas short, honest, and revisitable.</u></span></div>',
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;">1. Twenty minutes of handwritten planning with coffee.</span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;">2. One clear priority underlined in crimson before noon.</span></div>`,
+          `<div><span style="color: rgb(139, 30, 36); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;"><u>Reminder: keep ideas short, honest, and revisitable.</u></span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(28, 27, 26);"><i>“Write what should not be forgotten.”</i> — Isabel Allende</span></div>',
+          `<div><span style="color: rgb(28, 27, 26); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;"><i>“Write what should not be forgotten.”</i> — Isabel Allende</span></div>`,
         ].join(''),
         font: 'kalam',
         fontSize: 22,
         inkColor: 'black',
-        headingInk: 'black',
+        headingInk: 'blue',
         bookmarked: false,
         createdAt: today,
         updatedAt: today,
@@ -305,14 +305,14 @@ export function createStarterBooks(): NotebookBook[] {
       {
         id: 'reading-003',
         pageNumber: 3,
-        heading: 'Reading & Quotes',
+        heading: 'page-3',
         bodyHtmlOrBlocks: [
-          '<div><span style="color: rgb(139, 30, 36);"><b>Shelf list for this winter:</b></span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">• <i>The Shadow of the Wind</i> — Carlos Ruiz Zafón</span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">• <i>Invisible Cities</i> — Italo Calvino</span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">• <i>Letters to a Young Poet</i> — Rainer Maria Rilke</span></div>',
+          `<div><span style="color: rgb(139, 30, 36); font-family: ${FONT_BY_ID['patrick-hand'].cssFamily}; font-size: 22px;"><b>Shelf list for this winter:</b></span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID['patrick-hand'].cssFamily}; font-size: 22px;">• <i>The Shadow of the Wind</i> — Carlos Ruiz Zafón</span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID['patrick-hand'].cssFamily}; font-size: 22px;">• <i>Invisible Cities</i> — Italo Calvino</span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID['patrick-hand'].cssFamily}; font-size: 22px;">• <i>Letters to a Young Poet</i> — Rainer Maria Rilke</span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(27, 59, 111);">Turn past the final page with <b>→</b> anytime to add fresh sheets automatically.</span></div>',
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID['patrick-hand'].cssFamily}; font-size: 22px;">Turn past the final page with <b>→</b> anytime to add fresh sheets automatically.</span></div>`,
         ].join(''),
         font: 'patrick-hand',
         fontSize: 22,
@@ -343,12 +343,12 @@ export function createStarterBooks(): NotebookBook[] {
       {
         id: 'sparks-001',
         pageNumber: 1,
-        heading: 'Creative Sparks',
+        heading: 'page-1',
         bodyHtmlOrBlocks: [
-          '<div><span style="color: rgb(28, 27, 26);">A separate volume for rough notes, project sketches, and late-night thoughts.</span></div>',
+          `<div><span style="color: rgb(28, 27, 26); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;">A separate volume for rough notes, project sketches, and late-night thoughts.</span></div>`,
           '<div><br></div>',
-          '<div><span style="color: rgb(139, 30, 36);">• Keep each notebook focused on a single chapter of life.</span></div>',
-          '<div><span style="color: rgb(27, 59, 111);">• Press <b>Ctrl+F</b> to search across all books on your shelf instantly.</span></div>',
+          `<div><span style="color: rgb(139, 30, 36); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;">• Keep each notebook focused on a single chapter of life.</span></div>`,
+          `<div><span style="color: rgb(27, 59, 111); font-family: ${FONT_BY_ID.kalam.cssFamily}; font-size: 22px;">• Press <b>Ctrl+F</b> to search across all books on your shelf instantly.</span></div>`,
         ].join(''),
         font: 'kalam',
         fontSize: 22,

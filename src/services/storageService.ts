@@ -100,13 +100,16 @@ function normalizePage(raw: Partial<NotebookPage>, pageNumber: number): Notebook
   return {
     id: safeId(raw.id || `pg-${pageNumber}`),
     pageNumber,
-    heading: typeof raw.heading === 'string' ? raw.heading : '',
+    heading:
+      typeof raw.heading === 'string' && raw.heading.trim().length > 0
+        ? raw.heading
+        : `page-${pageNumber}`,
     bodyHtmlOrBlocks:
       typeof raw.bodyHtmlOrBlocks === 'string' ? sanitizePageHtml(raw.bodyHtmlOrBlocks) : '',
     font: raw.font ?? 'caveat',
     fontSize: typeof raw.fontSize === 'number' ? raw.fontSize : 24,
     inkColor: ink,
-    headingInk: raw.headingInk ?? ink,
+    headingInk: raw.headingInk ?? 'blue',
     bookmarked: Boolean(raw.bookmarked),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
