@@ -3,13 +3,14 @@ import type {
   FontOption,
   InkId,
   InkOption,
+  NotebookBook,
   NotebookPage,
   NotebookSettings,
 } from '../types/notebook';
 
 /**
- * Shared constants, typography math, ink palettes, and first-launch
- * sample pages for LapBook.
+ * Shared constants, typography math, ink palettes, and multi-book starter
+ * library for LapBook — Old Book Notebook.
  */
 
 export const APP_NAME = 'LapBook';
@@ -18,7 +19,7 @@ export const APP_SUBTITLE = 'Old Book Notebook';
 /** Root folder inside the user's OS `Documents` directory (Tauri FS mode). */
 export const STORAGE_ROOT_FOLDER = 'OldBookNotes';
 
-/** Debounce interval (ms) after typing stops before writing to disk. */
+/** Debounce interval (ms) after typing stops before writing a book to disk. */
 export const AUTO_SAVE_DEBOUNCE_MS = 500;
 
 /** Duration (ms) of the 3D CSS page-flip animation. */
@@ -75,8 +76,8 @@ export const INK_BY_ID: Record<InkId, InkOption> = {
 
 /**
  * Five offline handwriting fonts bundled via `@fontsource/*`.
- * Each font includes a subtle `baselineOffsetAt24` adjustment because
- * cursive typefaces differ slightly in ascender/descender metrics.
+ * Each font includes a subtle `baselineOffsetAt24` adjustment so cursive
+ * strokes rest naturally *on* the horizontal ruled lines across 18px–36px.
  */
 export const FONT_OPTIONS: readonly FontOption[] = [
   {
@@ -132,41 +133,42 @@ export const FONT_BY_ID: Record<FontId, FontOption> = {
 
 /**
  * Computes an exact *even integer* line height in pixels for a given font size.
- *
- * Why even integer pixels?
- * If `line-height` is fractional (e.g. `38.4px`), browsers round individual
- * lines and repeating CSS linear-gradients differently, causing handwriting
- * to gradually drift off the ruled lines after ~10 lines. Returning an even
- * integer keeps every text baseline mathematically locked to `#D6C7A9` rules.
+ * Eliminates subpixel cumulative drift between handwriting baselines and the
+ * CSS repeating linear-gradient horizontal rules (`#D6C7A9`).
  */
 export function getLineHeightPx(fontSize: number): number {
   const clamped = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, fontSize));
   return Math.round((clamped * 1.66) / 2) * 2;
 }
 
-/**
- * Scales a font's baseline correction gently with the active font size so
- * strokes stay seated on the rule across the entire 18px–36px range.
- */
+/** Scales a font's baseline correction gently with active font size. */
 export function getBaselineOffsetPx(fontId: FontId, fontSize: number): number {
   const option = FONT_BY_ID[fontId] ?? FONT_BY_ID[DEFAULT_FONT_ID];
   return Math.round((option.baselineOffsetAt24 * fontSize) / 24);
 }
 
-/** Default UI preferences for a fresh notebook install. */
+/** Default UI preferences for a fresh LapBook installation. */
 export const DEFAULT_SETTINGS: NotebookSettings = {
-  activePageId: null,
+  activeBookId: null,
   sidebarCollapsed: false,
   candlelightMode: false,
   soundMuted: false,
   lastBackupDate: null,
 };
 
-/** Generates a filesystem-safe unique ID for a new notebook page. */
-export function createPageId(): string {
+/** Generates a filesystem-safe unique ID for a new page or book. */
+export function createUniqueId(prefix = 'id'): string {
   const timePart = Date.now().toString(36);
   const randPart = Math.random().toString(36).slice(2, 8);
-  return `${timePart}-${randPart}`;
+  return `${prefix}-${timePart}-${randPart}`;
+}
+
+export function createPageId(): string {
+  return createUniqueId('pg');
+}
+
+export function createBookId(): string {
+  return createUniqueId('bk');
 }
 
 /** Formats an ISO timestamp as a quiet sepia journal date, e.g. `29 Dec 2026`. */
@@ -188,14 +190,13 @@ export function toLocalDateKey(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-/**
- * Creates a clean blank page ready to be written on.
- */
+/** Creates a single clean blank parchment page ready for handwriting. */
 export function createBlankPage(
   pageNumber: number,
   overrides: Partial<NotebookPage> = {}
 ): NotebookPage {
   const now = new Date().toISOString();
+  const ink = overrides.inkColor ?? DEFAULT_INK_ID;
   return {
     id: createPageId(),
     pageNumber,
@@ -203,8 +204,8 @@ export function createBlankPage(
     bodyHtmlOrBlocks: '',
     font: DEFAULT_FONT_ID,
     fontSize: DEFAULT_FONT_SIZE,
-    inkColor: DEFAULT_INK_ID,
-    headingInk: overrides.inkColor ?? DEFAULT_INK_ID,
+    inkColor: ink,
+    headingInk: overrides.headingInk ?? ink,
     bookmarked: false,
     createdAt: now,
     updatedAt: now,
@@ -213,81 +214,159 @@ export function createBlankPage(
 }
 
 /**
- * Starter pages seeded ONLY when a brand-new notebook has zero saved pages.
- * They showcase fountain-pen inks, offline handwriting fonts, silk ribbons,
- * and clean ruled-line spacing while serving as a welcoming quick-start guide.
+ * Creates a brand-new Book / Notebook initialized with 2 blank pages (a full
+ * left/right spread ready immediately for both normal and fullscreen views).
  */
-export function createStarterPages(): NotebookPage[] {
+export function createNewBook(
+  title: string,
+  styleSeed?: Partial<Pick<NotebookPage, 'font' | 'fontSize' | 'inkColor'>>
+): NotebookBook {
+  const now = new Date().toISOString();
+  const font = styleSeed?.font ?? DEFAULT_FONT_ID;
+  const fontSize = styleSeed?.fontSize ?? DEFAULT_FONT_SIZE;
+  const inkColor = styleSeed?.inkColor ?? DEFAULT_INK_ID;
+
+  return {
+    id: createBookId(),
+    title: title.trim() || 'Untitled Notebook',
+    createdAt: now,
+    updatedAt: now,
+    currentSpreadIndex: 0,
+    currentPageIndex: 0,
+    pages: [
+      createBlankPage(1, { font, fontSize, inkColor, headingInk: inkColor }),
+      createBlankPage(2, { font, fontSize, inkColor, headingInk: inkColor }),
+    ],
+  };
+}
+
+/**
+ * Starter multi-book library seeded ONLY on a brand-new install with no saved
+ * books or legacy pages. Contains 2 books with even page counts so fullscreen
+ * two-page spreads open seamlessly right out of the box.
+ */
+export function createStarterBooks(): NotebookBook[] {
   const now = new Date();
   const dayAgo = new Date(now.getTime() - 86_400_000).toISOString();
   const today = now.toISOString();
 
-  return [
-    {
-      id: 'welcome-001',
-      pageNumber: 1,
-      heading: 'Welcome to LapBook',
-      bodyHtmlOrBlocks: [
-        '<div><span style="color: rgb(27, 59, 111);">Some thoughts deserve a quiet corner—no feeds, no cloud sync, just warm parchment and ink.</span></div>',
-        '<div><br></div>',
-        '<div><span style="color: rgb(27, 59, 111);">Pick a fountain-pen swatch above to write in <b>classic royal blue</b>, </span><span style="color: rgb(28, 27, 26);"><b>soft charcoal black</b></span><span style="color: rgb(27, 59, 111);">, or </span><span style="color: rgb(139, 30, 36);"><b>deep oxblood red</b></span><span style="color: rgb(27, 59, 111);">. Select any phrase to recolor it, or press <b>Alt+1 / 2 / 3</b> to swap ink mid-sentence.</span></div>',
-        '<div><br></div>',
-        '<div><span style="color: rgb(27, 59, 111);">Everything you write is auto-saved safely on this computer inside </span><span style="color: rgb(28, 27, 26);"><i>Documents/OldBookNotes/</i></span><span style="color: rgb(27, 59, 111);"> with atomic writes and daily rolling backups.</span></div>',
-        '<div><br></div>',
-        '<div><span style="color: rgb(27, 59, 111);"><u>Quick comforts to try:</u></span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• Press <b>F11</b> for distraction-free Focus Mode.</span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• Click the <b>lamp icon</b> for warm evening Candlelight.</span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• Drop the <b>crimson silk ribbon</b> to bookmark important pages.</span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• Press <b>Ctrl+F</b> to jump across every note instantly.</span></div>',
-      ].join(''),
-      font: 'caveat',
-      fontSize: 24,
-      inkColor: 'blue',
-      headingInk: 'blue',
-      bookmarked: true,
-      createdAt: dayAgo,
-      updatedAt: today,
-    },
-    {
-      id: 'notes-002',
-      pageNumber: 2,
-      heading: 'Quiet Morning Ideas',
-      bodyHtmlOrBlocks: [
-        '<div><span style="color: rgb(28, 27, 26);">Sketching out a calmer desk routine before the inbox opens:</span></div>',
-        '<div><br></div>',
-        '<div><span style="color: rgb(27, 59, 111);">1. Twenty minutes of handwritten planning with coffee.</span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">2. One clear priority underlined in crimson before noon.</span></div>',
-        '<div><span style="color: rgb(139, 30, 36);"><u>Reminder: keep ideas short, honest, and revisitable.</u></span></div>',
-        '<div><br></div>',
-        '<div><span style="color: rgb(28, 27, 26);"><i>“Write what should not be forgotten.”</i> — Isabel Allende</span></div>',
-      ].join(''),
-      font: 'kalam',
-      fontSize: 22,
-      inkColor: 'black',
-      headingInk: 'black',
-      bookmarked: false,
-      createdAt: today,
-      updatedAt: today,
-    },
-    {
-      id: 'reading-003',
-      pageNumber: 3,
-      heading: 'Reading & Quotes',
-      bodyHtmlOrBlocks: [
-        '<div><span style="color: rgb(139, 30, 36);"><b>Shelf list for this winter:</b></span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• <i>The Shadow of the Wind</i> — Carlos Ruiz Zafón</span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• <i>Invisible Cities</i> — Italo Calvino</span></div>',
-        '<div><span style="color: rgb(27, 59, 111);">• <i>Letters to a Young Poet</i> — Rainer Maria Rilke</span></div>',
-        '<div><br></div>',
-        '<div><span style="color: rgb(27, 59, 111);">Add a new page anytime with <b>Ctrl+N</b>, or click <b>+ New Page</b> on the stitched leather spine.</span></div>',
-      ].join(''),
-      font: 'patrick-hand',
-      fontSize: 22,
-      inkColor: 'blue',
-      headingInk: 'blue',
-      bookmarked: false,
-      createdAt: today,
-      updatedAt: today,
-    },
-  ];
+  const dailyJournal: NotebookBook = {
+    id: 'daily-journal',
+    title: 'Daily Journal',
+    createdAt: dayAgo,
+    updatedAt: today,
+    currentSpreadIndex: 0,
+    currentPageIndex: 0,
+    pages: [
+      {
+        id: 'welcome-001',
+        pageNumber: 1,
+        heading: 'Welcome to LapBook',
+        bodyHtmlOrBlocks: [
+          '<div><span style="color: rgb(27, 59, 111);">Some thoughts deserve a quiet corner—no feeds, no cloud sync, just warm parchment and ink.</span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(27, 59, 111);">Pick a fountain-pen swatch above to write in <b>classic royal blue</b>, </span><span style="color: rgb(28, 27, 26);"><b>soft charcoal black</b></span><span style="color: rgb(27, 59, 111);">, or </span><span style="color: rgb(139, 30, 36);"><b>deep oxblood red</b></span><span style="color: rgb(27, 59, 111);">. Select any phrase to recolor it, or press <b>Alt+1 / 2 / 3</b> mid-sentence.</span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(27, 59, 111);">Each book on the leather spine saves locally at </span><span style="color: rgb(28, 27, 26);"><i>Documents/OldBookNotes/books/</i></span><span style="color: rgb(27, 59, 111);"> with atomic writes and daily backups.</span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(27, 59, 111);"><u>Effortless page turns:</u></span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">• Turn with <b>Next &gt;</b> or <b>Ctrl+→</b> — reaching the end auto-creates a fresh blank page!</span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">• Press <b>F11</b> to open the full two-page hardcover spread.</span></div>',
+        ].join(''),
+        font: 'caveat',
+        fontSize: 24,
+        inkColor: 'blue',
+        headingInk: 'blue',
+        bookmarked: true,
+        createdAt: dayAgo,
+        updatedAt: today,
+      },
+      {
+        id: 'notes-002',
+        pageNumber: 2,
+        heading: 'Quiet Morning Ideas',
+        bodyHtmlOrBlocks: [
+          '<div><span style="color: rgb(28, 27, 26);">Sketching out a calmer desk routine before the inbox opens:</span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(27, 59, 111);">1. Twenty minutes of handwritten planning with coffee.</span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">2. One clear priority underlined in crimson before noon.</span></div>',
+          '<div><span style="color: rgb(139, 30, 36);"><u>Reminder: keep ideas short, honest, and revisitable.</u></span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(28, 27, 26);"><i>“Write what should not be forgotten.”</i> — Isabel Allende</span></div>',
+        ].join(''),
+        font: 'kalam',
+        fontSize: 22,
+        inkColor: 'black',
+        headingInk: 'black',
+        bookmarked: false,
+        createdAt: today,
+        updatedAt: today,
+      },
+      {
+        id: 'reading-003',
+        pageNumber: 3,
+        heading: 'Reading & Quotes',
+        bodyHtmlOrBlocks: [
+          '<div><span style="color: rgb(139, 30, 36);"><b>Shelf list for this winter:</b></span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">• <i>The Shadow of the Wind</i> — Carlos Ruiz Zafón</span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">• <i>Invisible Cities</i> — Italo Calvino</span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">• <i>Letters to a Young Poet</i> — Rainer Maria Rilke</span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(27, 59, 111);">Turn past the final page with <b>→</b> anytime to add fresh sheets automatically.</span></div>',
+        ].join(''),
+        font: 'patrick-hand',
+        fontSize: 22,
+        inkColor: 'blue',
+        headingInk: 'blue',
+        bookmarked: false,
+        createdAt: today,
+        updatedAt: today,
+      },
+      createBlankPage(4, {
+        id: 'blank-004',
+        font: 'caveat',
+        fontSize: 24,
+        inkColor: 'blue',
+        headingInk: 'blue',
+      }),
+    ],
+  };
+
+  const ideasBook: NotebookBook = {
+    id: 'ideas-sketches',
+    title: 'Ideas & Sketches',
+    createdAt: today,
+    updatedAt: today,
+    currentSpreadIndex: 0,
+    currentPageIndex: 0,
+    pages: [
+      {
+        id: 'sparks-001',
+        pageNumber: 1,
+        heading: 'Creative Sparks',
+        bodyHtmlOrBlocks: [
+          '<div><span style="color: rgb(28, 27, 26);">A separate volume for rough notes, project sketches, and late-night thoughts.</span></div>',
+          '<div><br></div>',
+          '<div><span style="color: rgb(139, 30, 36);">• Keep each notebook focused on a single chapter of life.</span></div>',
+          '<div><span style="color: rgb(27, 59, 111);">• Press <b>Ctrl+F</b> to search across all books on your shelf instantly.</span></div>',
+        ].join(''),
+        font: 'kalam',
+        fontSize: 22,
+        inkColor: 'blue',
+        headingInk: 'blue',
+        bookmarked: false,
+        createdAt: today,
+        updatedAt: today,
+      },
+      createBlankPage(2, {
+        id: 'sparks-002',
+        font: 'kalam',
+        fontSize: 22,
+        inkColor: 'blue',
+        headingInk: 'blue',
+      }),
+    ],
+  };
+
+  return [dailyJournal, ideasBook];
 }

@@ -1,10 +1,11 @@
 /**
- * Core data models for LapBook — Old Book Notebook.
+ * Core data models for LapBook — Old Book Notebook (Multi-Book Edition).
  *
- * Keeping all domain interfaces in a single module guarantees that
- * the React UI, undo/redo history stack, search engine, and both
- * storage backends (Tauri local filesystem + browser IndexedDB fallback)
- * share an identical JSON schema.
+ * Every Book / Notebook is persisted as a self-contained JSON document inside
+ * `Documents/OldBookNotes/books/{bookId}.json` (and mirrored inside IndexedDB
+ * when running outside Tauri). Keeping all interfaces here guarantees strict
+ * schema parity across the React UI, undo/redo stacks, cross-book search,
+ * backups, trash recovery, and both storage backends.
  */
 
 /** Identifiers for the three tactile fountain-pen ink swatches. */
@@ -50,28 +51,24 @@ export interface FontOption {
   vibe: string;
 }
 
-/**
- * Schema persisted to `Documents/OldBookNotes/pages/page-{id}.json`
- * (and mirrored inside IndexedDB when running outside Tauri).
- */
+/** Single ruled parchment page inside a `NotebookBook`. */
 export interface NotebookPage {
-  /** Filesystem-safe unique ID (lowercase letters, digits, hyphens). */
+  /** Filesystem-safe unique page ID. */
   id: string;
-  /** 1-based display order shown in the sidebar and page counter. */
+  /** 1-based page number inside its parent book. */
   pageNumber: number;
   /** Dedicated bold heading displayed above the first ruled line. */
   heading: string;
   /**
    * Sanitized inline HTML holding text, line breaks, ink colors,
    * bold, italic, and underline formatting.
-   * Note: named `bodyHtmlOrBlocks` for strict schema parity with disk backups.
    */
   bodyHtmlOrBlocks: string;
   /** Active handwriting style for this page. */
   font: FontId;
   /** Font size in CSS pixels (stepped cleanly in 2px increments). */
   fontSize: number;
-  /** Default / currently active fountain-pen ink color held in hand on this page. */
+  /** Currently selected fountain-pen ink color held in hand on this page. */
   inkColor: InkId;
   /** Optional ink color specifically for the bold heading slot above the first rule. */
   headingInk?: InkId;
@@ -81,13 +78,40 @@ export interface NotebookPage {
   createdAt: string;
   /** ISO-8601 timestamp of the latest saved edit. */
   updatedAt: string;
+}
+
+/**
+ * Top-level Book / Notebook persisted at `Documents/OldBookNotes/books/{id}.json`.
+ */
+export interface NotebookBook {
+  /** Filesystem-safe unique book ID (lowercase letters, digits, hyphens). */
+  id: string;
+  /** Display title shown in the `MY BOOKS` leather sidebar and fullscreen bar. */
+  title: string;
+  /** ISO-8601 timestamp when this book was created. */
+  createdAt: string;
+  /** ISO-8601 timestamp of the latest page edit, rename, or navigation. */
+  updatedAt: string;
+  /**
+   * 0-based index of the currently open spread in fullscreen two-page view
+   * (`0` = pages 1–2, `1` = pages 3–4, etc.).
+   */
+  currentSpreadIndex: number;
+  /**
+   * 0-based active page index in single-page normal view.
+   * Kept synchronized with `currentSpreadIndex` (`Math.floor(idx / 2)`).
+   */
+  currentPageIndex: number;
+  /** Ordered array of pages belonging strictly to this book. */
+  pages: NotebookPage[];
   /** Optional ISO-8601 timestamp populated only when moved into `trash/`. */
   deletedAt?: string;
 }
 
 /** User interface preferences persisted in `settings.json` / localStorage. */
 export interface NotebookSettings {
-  activePageId: string | null;
+  /** Book currently open on the desk. */
+  activeBookId: string | null;
   sidebarCollapsed: boolean;
   /** Warm amber desk-lamp dim mode to lower blue light during evening writing. */
   candlelightMode: boolean;
@@ -102,8 +126,9 @@ export interface BackupSnapshot {
   id: string;
   label: string;
   createdAt: string;
-  pageCount: number;
-  pages: NotebookPage[];
+  bookCount: number;
+  totalPages: number;
+  books: NotebookBook[];
 }
 
 /** Current auto-save lifecycle indicator shown in the top toolbar pill. */
@@ -116,6 +141,7 @@ export type StorageMode = 'tauri-fs' | 'indexeddb' | 'localstorage';
 export interface StorageInfo {
   mode: StorageMode;
   locationLabel: string;
+  bookCount: number;
   pageCount: number;
   backupCount: number;
   trashCount: number;
@@ -124,13 +150,17 @@ export interface StorageInfo {
 /** Direction of the 3D CSS page-turn transition. */
 export type FlipDirection = 'forward' | 'backward';
 
-/** Snapshot state for in-memory Undo/Redo of page edits and page structure. */
+/** Which half of the fullscreen two-page spread currently holds editing focus. */
+export type SpreadSide = 'left' | 'right';
+
+/** Snapshot state for in-memory Undo/Redo of page edits. */
 export interface PageHistoryEntry {
   heading: string;
   bodyHtmlOrBlocks: string;
   font: FontId;
   fontSize: number;
   inkColor: InkId;
+  headingInk?: InkId;
 }
 
 /** Active inline text formatting state reflected in the toolbar buttons. */
