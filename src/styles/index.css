@@ -778,13 +778,18 @@ body,
   white-space: pre-wrap;
 }
 
-/* Guarantee pasted or browser-inserted blocks never alter line cadence */
+/* Guarantee pasted blocks & mixed inline font sizes never alter rule cadence */
 .ruled-editor div,
 .ruled-editor p {
   margin: 0;
   padding: 0;
   line-height: var(--rule-step, 40px);
   min-height: var(--rule-step, 40px);
+}
+
+.ruled-editor span {
+  line-height: inherit;
+  vertical-align: baseline;
 }
 
 .ruled-editor:empty::before {

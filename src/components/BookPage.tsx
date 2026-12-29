@@ -7,26 +7,36 @@ import React, {
   useRef,
 } from 'react';
 import {
+  DEFAULT_FONT_ID,
+  DEFAULT_FONT_SIZE,
+  DEFAULT_INK_ID,
   FONT_BY_ID,
   INK_BY_ID,
   formatDateStamp,
-  getBaselineOffsetPx,
   getLineHeightPx,
 } from '../constants/notebookConfig';
 import { soundEffects } from '../services/soundEffects';
 import type {
   ActiveFormattingState,
+  FontId,
   InkId,
   NotebookPage,
 } from '../types/notebook';
 import { countPageWords, sanitizePageHtml } from '../utils/sanitize';
 
+/** Partial inline style patch applied ONLY to selected text or future typed characters. */
+export interface InlineTextStylePatch {
+  inkId?: InkId;
+  fontId?: FontId;
+  fontSize?: number;
+}
+
 export interface BookPageHandle {
-  /** Applies a fountain-pen ink color to selected text, heading, or future typed characters. */
-  applyInkColor: (inkId: InkId) => void;
+  /** Applies ink color, font family, and/or font size strictly to selection or new text. */
+  applyTextStyle: (patch: InlineTextStylePatch) => void;
   /** Toggles bold, italic, or underline inside the active writing selection. */
   applyFormat: (command: 'bold' | 'italic' | 'underline') => void;
-  /** Focuses the lined writing surface at the end of the page. */
+  /** Focuses the lined writing surface at the saved caret or end of the page. */
   focusBody: () => void;
   /** Reads the current B/I/U toggle state around the caret. */
   readFormattingState: () => ActiveFormattingState;
@@ -50,10 +60,13 @@ interface BookPageProps {
   onCornerNext?: () => void;
 }
 
-/**
- * Checks whether a CSS color string approximately matches an ink swatch hex.
- * Used to avoid inserting redundant nested color spans on every keystroke.
- */
+/** Fixed base container defaults — NEVER bound to active toolbar pen state! */
+const BASE_FONT_CSS = FONT_BY_ID[DEFAULT_FONT_ID].cssFamily;
+const BASE_FONT_SIZE_PX = DEFAULT_FONT_SIZE;
+const BASE_LINE_HEIGHT_PX = getLineHeightPx(DEFAULT_FONT_SIZE); // 40px stable rule cadence
+const BASE_INK_HEX = INK_BY_ID[DEFAULT_INK_ID].hex;
+
+/** Compares two CSS colors (`#hex` or `rgb(...)`) within slight rounding tolerance. */
 function colorsMatchHex(cssColor: string, targetHex: string): boolean {
   const clean = cssColor.replace(/\s+/g, '').toLowerCase();
   const hex = targetHex.toLowerCase();
@@ -70,22 +83,31 @@ function colorsMatchHex(cssColor: string, targetHex: string): boolean {
   return Math.abs(r - tr) <= 2 && Math.abs(g - tg) <= 2 && Math.abs(b - tb) <= 2;
 }
 
+/** Extracts the primary family name (lowercase, unquoted) for matching computed `fontFamily`. */
+function primaryFontName(fontFamilyCss: string): string {
+  const first = fontFamilyCss.split(',')[0] ?? '';
+  return first.replace(/['"]/g, '').trim().toLowerCase();
+}
+
+interface ComputedCssStylePatch {
+  color?: string;
+  fontFamily?: string;
+  fontSize?: string;
+}
+
 /**
- * Deterministically recolors every selected text slice inside `range` using
- * direct DOM node wrapping instead of Chromium's inconsistent `execCommand('foreColor')`.
+ * Deterministically applies inline `color`, `font-family`, and/or `font-size`
+ * strictly to every text slice inside `range`, leaving all other existing text
+ * on the page 100% untouched.
  *
- * Why this fixes Red Ink (`#8B1E24`) failing to recolor selected text:
- *  - `execCommand('foreColor')` can wrap an outer span around an existing
- *    `<span style="color: rgb(27, 59, 111);">`, letting the inner blue span
- *    win CSS specificity and leaving text blue.
- *  - Wrapping each isolated leaf text node directly (inside any `<b>/<i>/<u>`)
- *    guarantees the new ink color ALWAYS wins specificity while preserving
- *    bold, italic, underline, and multi-line selections cleanly.
+ * Unlike `document.execCommand`, direct Text-node splitting preserves `<b>`,
+ * `<i>`, `<u>`, and any unchanged inline properties (e.g. changing font on a
+ * Red phrase keeps it Red; changing ink on a 28px Kalam phrase keeps it 28px Kalam).
  */
-function applyColorToRange(
+function applyStyleToRange(
   root: HTMLElement,
   range: Range,
-  targetHex: string
+  cssPatch: ComputedCssStylePatch
 ): Range | null {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const slices: Array<{ node: Text; start: number; end: number }> = [];
@@ -105,65 +127,63 @@ function applyColorToRange(
 
   if (slices.length === 0) return null;
 
-  let firstColored: Node | null = null;
-  let lastColored: Node | null = null;
+  let firstNode: Node | null = null;
+  let lastNode: Node | null = null;
 
   for (const slice of slices) {
     let targetTextNode = slice.node;
 
-    // Split off trailing unselected text first so `start` offset stays valid.
     if (slice.end < targetTextNode.nodeValue!.length) {
       targetTextNode.splitText(slice.end);
     }
-    // Split off leading unselected text so `targetTextNode` contains only selected chars.
     if (slice.start > 0) {
       targetTextNode = targetTextNode.splitText(slice.start);
     }
 
     const parent = targetTextNode.parentElement;
-    // Reuse an existing dedicated color `<span>` when it wraps only this text node.
     if (
       parent &&
       parent !== root &&
       parent.tagName.toLowerCase() === 'span' &&
-      parent.childNodes.length === 1 &&
-      !parent.style.fontWeight &&
-      !parent.style.fontStyle &&
-      !parent.style.textDecoration
+      parent.childNodes.length === 1
     ) {
-      parent.style.color = targetHex;
-      if (!firstColored) firstColored = parent;
-      lastColored = parent;
+      if (cssPatch.color) parent.style.color = cssPatch.color;
+      if (cssPatch.fontFamily) parent.style.fontFamily = cssPatch.fontFamily;
+      if (cssPatch.fontSize) parent.style.fontSize = cssPatch.fontSize;
+      if (!firstNode) firstNode = parent;
+      lastNode = parent;
     } else {
       const span = document.createElement('span');
-      span.style.color = targetHex;
+      if (cssPatch.color) span.style.color = cssPatch.color;
+      if (cssPatch.fontFamily) span.style.fontFamily = cssPatch.fontFamily;
+      if (cssPatch.fontSize) span.style.fontSize = cssPatch.fontSize;
       targetTextNode.parentNode?.insertBefore(span, targetTextNode);
       span.appendChild(targetTextNode);
-      if (!firstColored) firstColored = span;
-      lastColored = span;
+      if (!firstNode) firstNode = span;
+      lastNode = span;
     }
   }
 
-  // Re-select the recolored text span cleanly so the user sees immediate confirmation.
-  if (firstColored && lastColored) {
+  if (firstNode && lastNode) {
     const updated = document.createRange();
-    updated.setStartBefore(firstColored);
-    updated.setEndAfter(lastColored);
+    updated.setStartBefore(firstNode);
+    updated.setEndAfter(lastNode);
     return updated;
   }
   return null;
 }
 
 /**
- * Renders a single warm aged parchment page with:
- *  - radial edge vignette & pure-CSS/SVG fiber grain
- *  - thin vertical pink-red margin rule (`#E2A4A0`)
- *  - mathematically locked horizontal ruled lines (`#D6C7A9`)
- *  - bold heading slot with subtle hand-drawn underline accent
- *  - animated crimson silk ribbon bookmark (with gentle settle sway)
- *  - custom fountain-pen colored caret matching the active ink
- *  - tactile hover page-corner curl triggers at the bottom corners
- *  - quiet sepia footer displaying date stamp, page number, and word count
+ * Renders a single warm aged parchment page.
+ *
+ * Key architecture invariant (No Global Style Leak):
+ *  - `.ruled-editor` uses **fixed base styles** (`Caveat`, `24px`, `#1B3B6F`)
+ *    and a **locked 40px horizontal rule step** (`BASE_LINE_HEIGHT_PX`).
+ *  - Switching the toolbar's ink color, font family, or font size NEVER
+ *    retroactively mutates previously written text; it updates only:
+ *      1. The live `caret-color` indicator
+ *      2. Currently highlighted text (via inline `<span>` marks)
+ *      3. Newly typed characters inserted at the caret!
  */
 export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
   function BookPage(
@@ -186,42 +206,33 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
   ) {
     const editorRef = useRef<HTMLDivElement | null>(null);
     const savedRangeRef = useRef<Range | null>(null);
-    /** Tracks which page id + HTML snapshot was last pushed into the DOM to stop caret jumps. */
     const lastSyncedRef = useRef<{ id: string; html: string }>({ id: '', html: '' });
-    /** Synchronous ref for the currently selected fountain-pen ink (never lags behind renders). */
+
+    /** Synchronous pen-in-hand refs so rapid toolbar clicks → typing never lag behind renders. */
     const activeInkRef = useRef<InkId>(page.inkColor);
-    /** Remembers an ink chosen while collapsed so the very next typed character uses it. */
-    const pendingTypingInkRef = useRef<InkId | null>(null);
-    /** Tracks whether the user is currently editing the bold heading input. */
+    const activeFontRef = useRef<FontId>(page.font);
+    const activeFontSizeRef = useRef<number>(page.fontSize);
+    /** True immediately after picking ink/font/size with a collapsed caret. */
+    const styleArmedRef = useRef<boolean>(false);
     const headingFocusedRef = useRef<boolean>(false);
-    /** Batches undo snapshots nicely every pause rather than per single keystroke. */
     const lastHistoryPushRef = useRef<number>(0);
 
-    // Keep ref synced whenever the active page or ink prop changes.
     useEffect(() => {
       activeInkRef.current = page.inkColor;
-    }, [page.id, page.inkColor]);
+      activeFontRef.current = page.font;
+      activeFontSizeRef.current = page.fontSize;
+    }, [page.id, page.inkColor, page.font, page.fontSize]);
 
-    const fontMeta = FONT_BY_ID[page.font] ?? FONT_BY_ID.caveat;
     const inkMeta = INK_BY_ID[page.inkColor] ?? INK_BY_ID.blue;
-    /**
-     * Heading keeps its own ink color (`headingInk`) so dipping the fountain pen
-     * in a new ink color for the body never magically recolors existing titles.
-     * Un-spanned legacy body lines fall back cleanly to classic royal blue (or `headingInk`).
-     */
     const headingInkMeta = INK_BY_ID[page.headingInk ?? 'blue'] ?? INK_BY_ID.blue;
-    const lineHeightPx = getLineHeightPx(page.fontSize);
-    const baselineOffsetPx = getBaselineOffsetPx(page.font, page.fontSize);
-    const headingFontSize = Math.round(page.fontSize * fontMeta.headingScale);
 
     const wordCount = useMemo(
       () => countPageWords(page.heading, page.bodyHtmlOrBlocks),
       [page.heading, page.bodyHtmlOrBlocks]
     );
-
     const dateStamp = useMemo(() => formatDateStamp(page.createdAt), [page.createdAt]);
 
-    /** Synchronizes sanitized HTML into the `contentEditable` node only when externally changed. */
+    /** Syncs sanitized HTML into `contentEditable` only when changed externally (page flip / undo). */
     useEffect(() => {
       const el = editorRef.current;
       if (!el) return;
@@ -234,13 +245,12 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
         lastSyncedRef.current = { id: page.id, html: page.bodyHtmlOrBlocks };
         if (!samePage) {
           savedRangeRef.current = null;
-          pendingTypingInkRef.current = null;
+          styleArmedRef.current = false;
           headingFocusedRef.current = false;
         }
       }
     }, [page.id, page.bodyHtmlOrBlocks]);
 
-    /** Reads whether the caret sits inside bold, italic, or underlined text. */
     const readFormattingState = useCallback((): ActiveFormattingState => {
       if (readOnly || typeof document === 'undefined') {
         return { bold: false, italic: false, underline: false };
@@ -256,7 +266,6 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
       }
     }, [readOnly]);
 
-    /** Stores the current selection if it resides inside this page's body editor. */
     const captureSelection = useCallback(() => {
       const el = editorRef.current;
       const sel = window.getSelection();
@@ -268,10 +277,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
       }
     }, [onFormattingChange, readFormattingState]);
 
-    /**
-     * Preserves the active live selection when it is already inside the editor,
-     * falling back to `savedRangeRef` (or end-of-page) only when focus left it.
-     */
+    /** Preserves live selection when already inside editor; restores `savedRangeRef` otherwise. */
     const ensureEditorSelection = useCallback((): Selection | null => {
       const el = editorRef.current;
       if (!el) return null;
@@ -282,9 +288,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
         sel.rangeCount > 0 &&
         el.contains(sel.getRangeAt(0).commonAncestorContainer)
       ) {
-        if (document.activeElement !== el) {
-          el.focus({ preventScroll: true });
-        }
+        if (document.activeElement !== el) el.focus({ preventScroll: true });
         return sel;
       }
 
@@ -304,7 +308,6 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
       return sel;
     }, []);
 
-    /** Emits updated HTML from the editor back to `useNotebook`. */
     const emitBodyChange = useCallback(
       (recordHistory: boolean) => {
         const el = editorRef.current;
@@ -317,52 +320,55 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
     );
 
     /**
-     * Applies a fountain-pen ink color:
-     *  1. Updates `activeInkRef` synchronously so immediate keystrokes match.
-     *  2. If focus is inside the bold heading, recolors `headingInk` as well.
-     *  3. If text is highlighted in the body, wraps each selected text slice
-     *     deterministically in `<span style="color: targetHex">` (fixing Red Ink).
-     *  4. If selection is collapsed, arms `pendingTypingInkRef` so newly typed
-     *     characters always come out in the exact chosen pigment.
+     * Applies ink color, font family, and/or font size strictly to:
+     *  - The heading ink (when focus is inside the heading and ink changed)
+     *  - Highlighted body text via inline `<span>` marks (when selection is non-collapsed)
+     *  - Future typed text at the caret via `styleArmedRef` (when collapsed)
      */
-    const applyInkColor = useCallback(
-      (inkId: InkId) => {
+    const applyTextStyle = useCallback(
+      (patch: InlineTextStylePatch) => {
         if (readOnly) return;
-        activeInkRef.current = inkId;
-        const targetInk = INK_BY_ID[inkId];
 
-        if (headingFocusedRef.current && onUpdate) {
-          onUpdate({ headingInk: inkId }, true);
+        if (patch.inkId) activeInkRef.current = patch.inkId;
+        if (patch.fontId) activeFontRef.current = patch.fontId;
+        if (patch.fontSize !== undefined) activeFontSizeRef.current = patch.fontSize;
+
+        if (headingFocusedRef.current && patch.inkId && onUpdate) {
+          onUpdate({ headingInk: patch.inkId }, true);
           return;
         }
+
+        const cssPatch: ComputedCssStylePatch = {};
+        if (patch.inkId) cssPatch.color = INK_BY_ID[patch.inkId].hex;
+        if (patch.fontId) cssPatch.fontFamily = FONT_BY_ID[patch.fontId].cssFamily;
+        if (patch.fontSize !== undefined) cssPatch.fontSize = `${patch.fontSize}px`;
 
         const el = editorRef.current;
         const sel = ensureEditorSelection();
         if (!el || !sel || sel.rangeCount === 0) {
-          pendingTypingInkRef.current = inkId;
+          styleArmedRef.current = true;
           return;
         }
 
         if (!sel.isCollapsed) {
           const range = sel.getRangeAt(0);
-          const recoloredRange = applyColorToRange(el, range, targetInk.hex);
-          if (recoloredRange) {
+          const updatedRange = applyStyleToRange(el, range, cssPatch);
+          if (updatedRange) {
             sel.removeAllRanges();
-            sel.addRange(recoloredRange);
-            savedRangeRef.current = recoloredRange.cloneRange();
+            sel.addRange(updatedRange);
+            savedRangeRef.current = updatedRange.cloneRange();
           }
-          pendingTypingInkRef.current = null;
+          styleArmedRef.current = false;
           emitBodyChange(true);
         } else {
-          // Arm ink strictly so the next typed character creates a fresh colored span.
-          pendingTypingInkRef.current = inkId;
+          // Collapsed caret: leave ALL existing text untouched, arm active pen style for next keystroke!
+          styleArmedRef.current = true;
           captureSelection();
         }
       },
       [captureSelection, emitBodyChange, ensureEditorSelection, onUpdate, readOnly]
     );
 
-    /** Applies Bold, Italic, or Underline cleanly to the active selection. */
     const applyFormat = useCallback(
       (command: 'bold' | 'italic' | 'underline') => {
         if (readOnly) return;
@@ -384,21 +390,54 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
     useImperativeHandle(
       ref,
       () => ({
-        applyInkColor,
+        applyTextStyle,
         applyFormat,
         focusBody,
         readFormattingState,
       }),
-      [applyInkColor, applyFormat, focusBody, readFormattingState]
+      [applyTextStyle, applyFormat, focusBody, readFormattingState]
     );
 
-    /**
-     * Inserts `text` at the current collapsed range wrapped inside an explicit
-     * `<span style="color: targetHex">`, guaranteeing exact ink pigment regardless
-     * of surrounding span colors or browser defaults.
-     */
-    const insertColoredText = useCallback(
-      (text: string, targetHex: string): boolean => {
+    /** Builds a clean inline `<span>` carrying the full active pen state (color, font, size). */
+    const buildActiveSpan = useCallback((text: string): { span: HTMLSpanElement; textNode: Text } => {
+      const inkHex = INK_BY_ID[activeInkRef.current]?.hex ?? BASE_INK_HEX;
+      const fontCss = FONT_BY_ID[activeFontRef.current]?.cssFamily ?? BASE_FONT_CSS;
+      const sizePx = activeFontSizeRef.current || BASE_FONT_SIZE_PX;
+
+      const span = document.createElement('span');
+      span.style.color = inkHex;
+      span.style.fontFamily = fontCss;
+      span.style.fontSize = `${sizePx}px`;
+      const textNode = document.createTextNode(text);
+      span.appendChild(textNode);
+      return { span, textNode };
+    }, []);
+
+    /** Checks whether the caret's computed style already matches the active pen tool. */
+    const caretMatchesActiveStyle = useCallback((sel: Selection): boolean => {
+      const anchorNode = sel.anchorNode;
+      const anchorEl =
+        anchorNode?.nodeType === Node.ELEMENT_NODE
+          ? (anchorNode as HTMLElement)
+          : anchorNode?.parentElement;
+      if (!anchorEl || anchorEl === editorRef.current) return false;
+
+      const computed = getComputedStyle(anchorEl);
+      const targetHex = INK_BY_ID[activeInkRef.current]?.hex ?? BASE_INK_HEX;
+      const targetFontPrimary = primaryFontName(
+        FONT_BY_ID[activeFontRef.current]?.cssFamily ?? BASE_FONT_CSS
+      );
+      const targetSizePx = activeFontSizeRef.current || BASE_FONT_SIZE_PX;
+
+      const colorOk = colorsMatchHex(computed.color, targetHex);
+      const fontOk = primaryFontName(computed.fontFamily) === targetFontPrimary;
+      const sizeOk = Math.abs(parseFloat(computed.fontSize) - targetSizePx) <= 0.6;
+      return colorOk && fontOk && sizeOk;
+    }, []);
+
+    /** Inserts text wrapped in the active pen's color + font-family + font-size `<span>`. */
+    const insertStyledText = useCallback(
+      (text: string): boolean => {
         const el = editorRef.current;
         const sel = window.getSelection();
         if (!el || !sel || sel.rangeCount === 0) return false;
@@ -410,21 +449,17 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           range.deleteContents();
         }
 
-        const span = document.createElement('span');
-        span.style.color = targetHex;
-        const textNode = document.createTextNode(text);
-        span.appendChild(textNode);
+        const { span, textNode } = buildActiveSpan(text);
         range.insertNode(span);
 
-        // Place caret strictly *inside* the new colored text node so subsequent
-        // characters naturally continue inside the exact same ink span.
+        // Keep caret strictly INSIDE the new text node so following keystrokes continue in the same span.
         const nextRange = document.createRange();
         nextRange.setStart(textNode, textNode.length);
         nextRange.collapse(true);
         sel.removeAllRanges();
         sel.addRange(nextRange);
 
-        pendingTypingInkRef.current = null;
+        styleArmedRef.current = false;
         captureSelection();
         soundEffects.playPenScratch();
 
@@ -434,10 +469,9 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
         emitBodyChange(shouldRecord);
         return true;
       },
-      [captureSelection, emitBodyChange]
+      [buildActiveSpan, captureSelection, emitBodyChange]
     );
 
-    /** Ensures newly typed text always carries the selected fountain-pen ink color. */
     const handleBeforeInput = useCallback(
       (e: React.FormEvent<HTMLDivElement>) => {
         if (readOnly) return;
@@ -449,57 +483,39 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           return;
         }
 
-        const targetInkId = pendingTypingInkRef.current ?? activeInkRef.current;
-        const targetHex = INK_BY_ID[targetInkId].hex;
-
         const sel = window.getSelection();
         if (!sel || sel.rangeCount === 0) return;
 
-        // Inspect computed color at the caret to decide if a new colored span is required.
-        const anchorNode = sel.anchorNode;
-        const anchorEl =
-          anchorNode?.nodeType === Node.ELEMENT_NODE
-            ? (anchorNode as HTMLElement)
-            : anchorNode?.parentElement;
-        const currentColor = anchorEl ? getComputedStyle(anchorEl).color : '';
-
-        if (
-          pendingTypingInkRef.current ||
-          !sel.isCollapsed ||
-          !currentColor ||
-          !colorsMatchHex(currentColor, targetHex)
-        ) {
+        if (styleArmedRef.current || !sel.isCollapsed || !caretMatchesActiveStyle(sel)) {
           e.preventDefault();
-          insertColoredText(native.data, targetHex);
+          insertStyledText(native.data);
         }
       },
-      [insertColoredText, readOnly]
+      [caretMatchesActiveStyle, insertStyledText, readOnly]
     );
 
-    /**
-     * Handles normal typing, syncing sanitized state and gently guarding against
-     * any IME/composition input that bypassed `beforeinput` with the wrong color.
-     */
+    /** Handles normal typing + safety net for IME/composition input bypassing `beforeinput`. */
     const handleInput = useCallback(() => {
       if (readOnly) return;
       const el = editorRef.current;
-      const targetInkId = pendingTypingInkRef.current ?? activeInkRef.current;
-      const targetHex = INK_BY_ID[targetInkId].hex;
-
-      // Safety net for inputs/IMEs that skip `beforeinput`: recolor an unstyled text node on the fly.
       const sel = window.getSelection();
-      if (el && sel && sel.rangeCount > 0 && sel.isCollapsed && sel.anchorNode?.nodeType === Node.TEXT_NODE) {
+
+      if (
+        styleArmedRef.current &&
+        el &&
+        sel &&
+        sel.rangeCount > 0 &&
+        sel.isCollapsed &&
+        sel.anchorNode?.nodeType === Node.TEXT_NODE
+      ) {
         const textNode = sel.anchorNode as Text;
         const parent = textNode.parentElement;
-        if (
-          pendingTypingInkRef.current &&
-          parent &&
-          el.contains(parent) &&
-          !colorsMatchHex(getComputedStyle(parent).color, targetHex)
-        ) {
+        if (parent && el.contains(parent) && !caretMatchesActiveStyle(sel)) {
           const offset = sel.anchorOffset;
           const span = document.createElement('span');
-          span.style.color = targetHex;
+          span.style.color = INK_BY_ID[activeInkRef.current]?.hex ?? BASE_INK_HEX;
+          span.style.fontFamily = FONT_BY_ID[activeFontRef.current]?.cssFamily ?? BASE_FONT_CSS;
+          span.style.fontSize = `${activeFontSizeRef.current || BASE_FONT_SIZE_PX}px`;
           parent.insertBefore(span, textNode);
           span.appendChild(textNode);
           const restored = document.createRange();
@@ -507,7 +523,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           restored.collapse(true);
           sel.removeAllRanges();
           sel.addRange(restored);
-          pendingTypingInkRef.current = null;
+          styleArmedRef.current = false;
         }
       }
 
@@ -518,61 +534,40 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
       const shouldRecord = now - lastHistoryPushRef.current > 1800;
       if (shouldRecord) lastHistoryPushRef.current = now;
       emitBodyChange(shouldRecord);
-    }, [captureSelection, emitBodyChange, readOnly]);
+    }, [captureSelection, caretMatchesActiveStyle, emitBodyChange, readOnly]);
 
-    /**
-     * Strips external HTML formatting on paste so web snippets cannot bring
-     * foreign fonts, background colors, or line heights that misalign the rules,
-     * and stamps pasted plain text with the currently active fountain ink color.
-     */
+    /** Strips external HTML on paste and stamps plain text with the active pen style. */
     const handlePaste = useCallback(
       (e: React.ClipboardEvent<HTMLDivElement>) => {
         if (readOnly) return;
         e.preventDefault();
         const plain = e.clipboardData.getData('text/plain');
         if (!plain) return;
-
-        const targetHex = INK_BY_ID[pendingTypingInkRef.current ?? activeInkRef.current].hex;
-        if (!insertColoredText(plain, targetHex)) {
-          document.execCommand('styleWithCSS', false, 'true');
-          document.execCommand('foreColor', false, targetHex);
-          document.execCommand('insertText', false, plain);
-          pendingTypingInkRef.current = null;
-          emitBodyChange(true);
-        }
+        insertStyledText(plain);
       },
-      [emitBodyChange, insertColoredText, readOnly]
+      [insertStyledText, readOnly]
     );
 
-    /** Keyboard shortcuts scoped directly inside the handwriting editor. */
     const handleEditorKeyDown = useCallback(
       (e: React.KeyboardEvent<HTMLDivElement>) => {
         if (readOnly) return;
         const mod = e.ctrlKey || e.metaKey;
 
         if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
-          if (onUndo?.()) {
-            e.preventDefault();
-          }
+          if (onUndo?.()) e.preventDefault();
           return;
         }
         if (mod && ((e.shiftKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'y')) {
-          if (onRedo?.()) {
-            e.preventDefault();
-          }
+          if (onRedo?.()) e.preventDefault();
           return;
         }
 
         if (e.key === 'Tab') {
           e.preventDefault();
-          const targetHex = INK_BY_ID[pendingTypingInkRef.current ?? activeInkRef.current].hex;
-          if (!insertColoredText('    ', targetHex)) {
-            document.execCommand('insertText', false, '    ');
-            emitBodyChange(false);
-          }
+          insertStyledText('    ');
         }
       },
-      [emitBodyChange, insertColoredText, onRedo, onUndo, readOnly]
+      [insertStyledText, onRedo, onUndo, readOnly]
     );
 
     const handleHeadingChange = useCallback(
@@ -596,15 +591,15 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
       [focusBody]
     );
 
-    /** Dynamic CSS variables lock horizontal rules and fountain caret to active font/ink. */
+    /** Locked baseline cadence ensures mixing fonts/sizes on one page never shifts the rules. */
     const paperStyle = useMemo(
       () =>
         ({
-          '--rule-step': `${lineHeightPx}px`,
-          '--baseline-offset': `${baselineOffsetPx}px`,
+          '--rule-step': `${BASE_LINE_HEIGHT_PX}px`,
+          '--baseline-offset': '1px',
           '--active-ink': inkMeta.hex,
         }) as React.CSSProperties,
-      [baselineOffsetPx, inkMeta.hex, lineHeightPx]
+      [inkMeta.hex]
     );
 
     return (
@@ -617,13 +612,11 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
             : ''
         }`}
         style={paperStyle}
-        aria-label={`Page ${page.pageNumber}: ${page.heading || 'Untitled'}`}
+        aria-label={`Page ${page.pageNumber}: ${page.heading || `page-${page.pageNumber}`}`}
         onMouseDown={readOnly ? undefined : onFocusSide}
       >
-        {/* Thin vertical pink-red margin line running top-to-bottom */}
         <div className="parchment-margin-line" aria-hidden="true" />
 
-        {/* Drop-down crimson silk ribbon bookmark */}
         <button
           type="button"
           key={page.bookmarked ? `ribbon-${page.id}` : 'ribbon-off'}
@@ -637,9 +630,8 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           <div className="silk-ribbon-cloth" />
         </button>
 
-        {/* Scrollable writing surface containing heading slot + ruled body */}
         <div className="parchment-scroll">
-          {/* Dedicated bold heading above the first ruled line */}
+          {/* Dedicated bold fountain-blue heading (`page-1`, `page-2`, …) above subtle grey rule */}
           <header className="mb-3 pr-8">
             <input
               type="text"
@@ -656,16 +648,16 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               }}
               readOnly={readOnly}
               tabIndex={readOnly ? -1 : 0}
-              placeholder="Give this page a title…"
+              placeholder={`page-${page.pageNumber}`}
               aria-label="Page heading"
               style={{
-                fontFamily: fontMeta.cssFamily,
-                fontSize: `${headingFontSize}px`,
+                fontFamily: BASE_FONT_CSS,
+                fontSize: '34px',
                 color: headingInkMeta.hex,
                 caretColor: inkMeta.hex,
               }}
             />
-            {/* Subtle hand-drawn SVG underline flourish beneath the heading */}
+            {/* Subtle grey underline accent rule beneath the heading */}
             <svg
               viewBox="0 0 600 10"
               preserveAspectRatio="none"
@@ -673,24 +665,21 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               aria-hidden="true"
             >
               <path
-                d="M1 5.5 C 120 2.8, 260 7.6, 390 4.6 C 480 2.5, 550 6.2, 599 4.2"
+                d="M1 5.5 C 120 3.5, 260 6.8, 390 4.8 C 480 3.2, 550 5.9, 599 4.5"
                 fill="none"
-                stroke={headingInkMeta.hex}
-                strokeOpacity="0.28"
-                strokeWidth="1.9"
+                stroke="#8f8677"
+                strokeOpacity="0.46"
+                strokeWidth="1.6"
                 strokeLinecap="round"
               />
             </svg>
           </header>
 
-          {/* Horizontal ruled lines mathematically locked to line-height */}
+          {/* Horizontal ruled lines mathematically locked to fixed 40px cadence */}
           <div
             className="ruled-editor-wrapper"
             onClick={(e) => {
-              // Clicking blank lines beneath existing text places caret nicely inside the editor.
-              if (!readOnly && e.target === e.currentTarget) {
-                focusBody();
-              }
+              if (!readOnly && e.target === e.currentTarget) focusBody();
             }}
           >
             <div
@@ -703,11 +692,11 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               aria-multiline={readOnly ? undefined : true}
               aria-label="Notebook page body"
               data-placeholder="Begin writing here… every line rests on the rule and saves safely on your computer."
+              /* Fixed defaults prevent retroactive global leaks when changing ink, font, or size! */
               style={{
-                fontFamily: fontMeta.cssFamily,
-                fontSize: `${page.fontSize}px`,
-                /* Keep existing un-spanned text stable; active pen ink colors caret & new characters. */
-                color: headingInkMeta.hex,
+                fontFamily: BASE_FONT_CSS,
+                fontSize: `${BASE_FONT_SIZE_PX}px`,
+                color: BASE_INK_HEX,
                 caretColor: inkMeta.hex,
               }}
               onBeforeInput={handleBeforeInput}
@@ -716,6 +705,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               onKeyDown={handleEditorKeyDown}
               onKeyUp={captureSelection}
               onMouseUp={captureSelection}
+              onBlur={captureSelection}
               onFocus={() => {
                 onFocusSide?.();
                 headingFocusedRef.current = false;
@@ -725,7 +715,6 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           </div>
         </div>
 
-        {/* Quiet faded sepia footer with creation date, page number, and word count */}
         <footer className="parchment-footer">
           <span className="flex items-center gap-3">
             {dateStamp && <span>{dateStamp}</span>}
@@ -739,7 +728,6 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           </span>
         </footer>
 
-        {/* Subtle tactile corner-curl triggers (bottom-right always creates/turns next page!) */}
         {!readOnly && pageIndex > 0 && onCornerPrev && (
           <button
             type="button"

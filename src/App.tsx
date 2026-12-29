@@ -81,23 +81,26 @@ export default function App() {
     }, 180);
   }, []);
 
-  /** Selects a fountain-pen ink color on the active page (or active spread half). */
+  /** Selects a fountain-pen ink color strictly for selection or future typed text. */
   const handleSelectInk = useCallback(
     (inkId: InkId) => {
       soundEffects.playInkSelect();
       nb.updateFocusedPage({ inkColor: inkId }, false);
-      getFocusedPageHandle()?.applyInkColor(inkId);
+      getFocusedPageHandle()?.applyTextStyle({ inkId });
     },
     [getFocusedPageHandle, nb]
   );
 
+  /** Selects a handwriting font strictly for selection or future typed text (no global leak). */
   const handleSelectFont = useCallback(
     (fontId: FontId) => {
-      nb.updateFocusedPage({ font: fontId }, true);
+      nb.updateFocusedPage({ font: fontId }, false);
+      getFocusedPageHandle()?.applyTextStyle({ fontId });
     },
-    [nb]
+    [getFocusedPageHandle, nb]
   );
 
+  /** Steps handwriting size strictly for selection or future typed text (no global leak). */
   const handleStepFontSize = useCallback(
     (delta: number) => {
       if (!nb.focusedPage) return;
@@ -106,10 +109,11 @@ export default function App() {
         Math.min(FONT_SIZE_MAX, nb.focusedPage.fontSize + delta * (FONT_SIZE_STEP / 2))
       );
       if (next !== nb.focusedPage.fontSize) {
-        nb.updateFocusedPage({ fontSize: next }, true);
+        nb.updateFocusedPage({ fontSize: next }, false);
+        getFocusedPageHandle()?.applyTextStyle({ fontSize: next });
       }
     },
-    [nb]
+    [getFocusedPageHandle, nb]
   );
 
   const handleFormat = useCallback(
