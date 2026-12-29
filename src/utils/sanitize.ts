@@ -22,9 +22,15 @@ const ALLOWED_TAGS = new Set([
   'p',
 ]);
 
-/** Safe CSS properties permitted on inline `style` attributes. */
+/** Safe CSS value validators preventing injection or extreme layout breakage. */
 const ALLOWED_COLOR_PATTERN =
   /^(#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*[\d.]+\s*\))$/;
+
+/** Allows local bundled handwriting family stacks (letters, spaces, quotes, commas, hyphens). */
+const ALLOWED_FONT_FAMILY_PATTERN = /^[a-zA-Z0-9\s,'"-]{1,140}$/;
+
+/** Allows pixel font sizes clamped cleanly to keep ruled lines readable. */
+const ALLOWED_FONT_SIZE_PATTERN = /^(\d{1,2}(?:\.\d+)?)px$/;
 
 /**
  * Sanitizes an arbitrary HTML fragment using the browser's native `DOMParser`
@@ -80,6 +86,20 @@ export function sanitizePageHtml(rawHtml: string): string {
 
     if (rawColor && ALLOWED_COLOR_PATTERN.test(rawColor)) {
       safeEl.style.color = rawColor;
+    }
+
+    // Preserve per-span handwriting font family so switching fonts never alters past lines.
+    const rawFontFamily = el.style.fontFamily?.trim() ?? '';
+    if (rawFontFamily && ALLOWED_FONT_FAMILY_PATTERN.test(rawFontFamily)) {
+      safeEl.style.fontFamily = rawFontFamily;
+    }
+
+    // Preserve per-span font size clamped safely within 12px–48px.
+    const rawFontSize = el.style.fontSize?.trim() ?? '';
+    const sizeMatch = rawFontSize.match(ALLOWED_FONT_SIZE_PATTERN);
+    if (sizeMatch) {
+      const px = Math.max(12, Math.min(48, Math.round(Number(sizeMatch[1]))));
+      safeEl.style.fontSize = `${px}px`;
     }
 
     const fontWeight = el.style.fontWeight?.trim().toLowerCase();
