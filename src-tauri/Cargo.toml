@@ -1,6 +1,6 @@
 [package]
 name = "lapbook"
-version = "1.0.0"
+version = "1.0.1"
 description = "LapBook — Lightweight, offline-first old book desktop notebook"
 authors = ["kaustubh"]
 edition = "2021"

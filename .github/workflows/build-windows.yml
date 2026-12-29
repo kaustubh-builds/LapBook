@@ -54,6 +54,13 @@ jobs:
       - name: Generate Tauri-compliant multi-resolution Windows icons
         run: npx tauri icon src-tauri/icons/icon.png
 
+      - name: Clean any previous bundle outputs
+        shell: pwsh
+        run: |
+          if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
+          if (Test-Path "src-tauri/target/release/bundle") { Remove-Item "src-tauri/target/release/bundle" -Recurse -Force }
+          Remove-Item "src-tauri/target/release/lapbook*" -Force -ErrorAction SilentlyContinue
+
       - name: Build Windows installers (Tauri v2)
         run: npx tauri build --bundles nsis,msi
 
@@ -66,17 +73,22 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
 
-      - name: Publish installers to GitHub Release (v1.0.0)
+      - name: Publish installers to GitHub Release (v1.0.1)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: LapBook v1.0.0 — Windows Desktop Installer
+          tag_name: v1.0.1
+          name: LapBook v1.0.1 — Windows Desktop Installer
           body: |
-            ## LapBook — Old Book Notebook (Windows x64)
+            ## LapBook — Old Book Notebook v1.0.1 (Windows x64)
+
+            ### What's Fixed in v1.0.1
+            - **Default page headings:** Every page defaults to bold fountain-blue `page-1`, `page-2`, `page-3`, … above a subtle grey underline rule (still editable, auto-generated for new and arrow-created pages).
+            - **Inline font, size & ink isolation:** Changing ink color (Black/Blue/Red), handwriting font, or font size never retroactively alters previously written text — applies strictly to highlighted text or newly typed characters, persisted cleanly per span inside `books/{bookId}.json`.
+            - **Clean fresh rebuild:** Previous binaries and bundle outputs wiped prior to compiling.
 
             Choose either installer below:
-            - **`LapBook_1.0.0_x64-setup.exe`** (Recommended — fast per-user install, no admin required)
-            - **`LapBook_1.0.0_x64_en-US.msi`** (Standard Windows Installer package)
+            - **`LapBook_1.0.1_x64-setup.exe`** (Recommended — fast per-user install, no admin required)
+            - **`LapBook_1.0.1_x64_en-US.msi`** (Standard Windows Installer package)
 
             All books save 100% locally in `Documents/OldBookNotes/books/{bookId}.json` with atomic writes, rolling daily backups, and offline handwriting fonts.
           files: |
