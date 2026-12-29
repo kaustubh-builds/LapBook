@@ -142,9 +142,15 @@ export function SaveInfoPopover({
                   {storageInfo.locationLabel}
                 </div>
                 <div className="mt-2 flex items-center gap-3 text-[11.5px] text-[#5e5140]">
-                  <span>{storageInfo.pageCount} pages</span>
+                  <span>
+                    {storageInfo.pageCount}{' '}
+                    {storageInfo.pageCount === 1 ? 'page' : 'pages'}
+                  </span>
                   <span>•</span>
-                  <span>{storageInfo.backupCount} backups</span>
+                  <span>
+                    {storageInfo.backupCount}{' '}
+                    {storageInfo.backupCount === 1 ? 'backup' : 'backups'}
+                  </span>
                   <span>•</span>
                   <span>{storageInfo.trashCount} in trash</span>
                 </div>

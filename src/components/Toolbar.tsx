@@ -172,7 +172,7 @@ export function Toolbar({
       </div>
 
       {/* CENTER ZONE — Handwriting Font Picker, Size Stepper, B/I/U & Undo/Redo */}
-      <div className="flex items-center gap-1.5 flex-wrap justify-center">
+      <div className="flex items-center gap-1.5 flex-nowrap shrink-0 justify-center">
         {/* Bundled offline handwriting font dropdown */}
         <label className="sr-only" htmlFor="lapbook-font-select">
           Handwriting font style

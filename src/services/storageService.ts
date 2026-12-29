@@ -91,6 +91,7 @@ function normalizePage(raw: Partial<NotebookPage>, fallbackIndex: number): Noteb
     font: raw.font ?? 'caveat',
     fontSize: typeof raw.fontSize === 'number' ? raw.fontSize : 24,
     inkColor: raw.inkColor ?? 'blue',
+    ...(raw.headingInk ? { headingInk: raw.headingInk } : {}),
     bookmarked: Boolean(raw.bookmarked),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,

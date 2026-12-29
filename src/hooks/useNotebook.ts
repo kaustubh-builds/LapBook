@@ -534,10 +534,12 @@ export function useNotebook() {
     const list = pagesRef.current;
     const current = list.find((p) => p.id === activePageIdRef.current);
 
+    const chosenInk = current?.inkColor ?? (DEFAULT_INK_ID as InkId);
     const newPage = createBlankPage(list.length + 1, {
       font: current?.font ?? (DEFAULT_FONT_ID as FontId),
       fontSize: current?.fontSize ?? DEFAULT_FONT_SIZE,
-      inkColor: current?.inkColor ?? (DEFAULT_INK_ID as InkId),
+      inkColor: chosenInk,
+      headingInk: chosenInk,
     });
 
     const nextList = [...list, newPage];

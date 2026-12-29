@@ -71,8 +71,10 @@ export interface NotebookPage {
   font: FontId;
   /** Font size in CSS pixels (stepped cleanly in 2px increments). */
   fontSize: number;
-  /** Default / currently active fountain-pen ink color on this page. */
+  /** Default / currently active fountain-pen ink color held in hand on this page. */
   inkColor: InkId;
+  /** Optional ink color specifically for the bold heading slot above the first rule. */
+  headingInk?: InkId;
   /** Whether the crimson silk ribbon bookmark is dropped on this page. */
   bookmarked: boolean;
   /** ISO-8601 timestamp when the page was first created. */

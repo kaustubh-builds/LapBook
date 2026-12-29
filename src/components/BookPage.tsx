@@ -99,6 +99,12 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
 
     const fontMeta = FONT_BY_ID[page.font] ?? FONT_BY_ID.caveat;
     const inkMeta = INK_BY_ID[page.inkColor] ?? INK_BY_ID.blue;
+    /**
+     * Heading keeps its own ink color (`headingInk`) so dipping the fountain pen
+     * in a new ink color for the body never magically recolors existing titles.
+     * Un-spanned legacy body lines fall back cleanly to classic royal blue (or `headingInk`).
+     */
+    const headingInkMeta = INK_BY_ID[page.headingInk ?? 'blue'] ?? INK_BY_ID.blue;
     const lineHeightPx = getLineHeightPx(page.fontSize);
     const baselineOffsetPx = getBaselineOffsetPx(page.font, page.fontSize);
     const headingFontSize = Math.round(page.fontSize * fontMeta.headingScale);
@@ -428,7 +434,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               style={{
                 fontFamily: fontMeta.cssFamily,
                 fontSize: `${headingFontSize}px`,
-                color: inkMeta.hex,
+                color: headingInkMeta.hex,
               }}
             />
             {/* Subtle hand-drawn SVG underline flourish beneath the heading */}
@@ -441,7 +447,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               <path
                 d="M1 5.5 C 120 2.8, 260 7.6, 390 4.6 C 480 2.5, 550 6.2, 599 4.2"
                 fill="none"
-                stroke={inkMeta.hex}
+                stroke={headingInkMeta.hex}
                 strokeOpacity="0.28"
                 strokeWidth="1.9"
                 strokeLinecap="round"
@@ -472,7 +478,8 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               style={{
                 fontFamily: fontMeta.cssFamily,
                 fontSize: `${page.fontSize}px`,
-                color: inkMeta.hex,
+                /* Keep existing un-spanned text stable; active pen ink colors caret & new characters. */
+                color: headingInkMeta.hex,
               }}
               onBeforeInput={handleBeforeInput}
               onInput={handleInput}
