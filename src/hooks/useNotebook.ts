@@ -7,7 +7,8 @@ import {
   DEFAULT_SETTINGS,
   PAGE_FLIP_DURATION_MS,
   createBlankPage,
-  createStarterPages,
+  createNewBook,
+  createStarterBooks,
   toLocalDateKey,
 } from '../constants/notebookConfig';
 import { soundEffects } from '../services/soundEffects';
@@ -15,12 +16,12 @@ import { isTauriRuntime, storageService } from '../services/storageService';
 import type {
   BackupSnapshot,
   FlipDirection,
-  FontId,
-  InkId,
+  NotebookBook,
   NotebookPage,
   NotebookSettings,
   PageHistoryEntry,
   SaveStatus,
+  SpreadSide,
   StorageInfo,
 } from '../types/notebook';
 
@@ -28,14 +29,17 @@ import type {
  * Represents an in-flight 3D page-turn animation rendered by `PageFlipStage`.
  */
 export interface FlipTransition {
-  /** Monotonic counter so React restarts CSS animations cleanly on rapid flips. */
+  /** Monotonic counter so React restarts CSS animations cleanly on rapid turns. */
   token: number;
   direction: FlipDirection;
-  /** Stationary snapshot of the page peeling away (forward) or arriving (backward). */
-  leafPage: NotebookPage;
+  mode: 'single' | 'spread';
+  /** Face shown on the front of the rotating leaf. */
+  frontPage: NotebookPage;
+  /** Optional reverse face shown mid-turn during a two-page spread flip. */
+  backPage?: NotebookPage;
 }
 
-/** Temporary notification toast (e.g. one-click Undo after deleting a page). */
+/** Temporary notification toast (e.g., one-click Undo after moving a book to Trash). */
 export interface NotebookToast {
   id: number;
   message: string;
@@ -52,31 +56,34 @@ function extractHistoryEntry(page: NotebookPage): PageHistoryEntry {
     font: page.font,
     fontSize: page.fontSize,
     inkColor: page.inkColor,
+    headingInk: page.headingInk,
   };
 }
 
 /**
- * Central state controller for LapBook.
+ * Central multi-book state controller for LapBook.
  *
- * Encapsulates:
- *  - Initial load + starter-page seeding + daily rolling backup trigger
- *  - Debounced atomic auto-save (`500ms` after typing stops)
- *  - Smooth 3D page-flip orchestration (`560ms`)
+ * Manages:
+ *  - Multi-book library (`books/{bookId}.json` + seamless legacy migration)
+ *  - Automatic page / spread creation when turning past the last page
+ *  - Side-by-side two-page spread tracking (`left` / `right` active focus)
+ *  - Debounced atomic auto-save (`500ms`)
  *  - Per-page Undo / Redo snapshot stacks
- *  - Safe Trash Bin move / restore / permanent removal
- *  - Fullscreen Focus Mode using Tauri's native window API (with browser fallback)
- *  - Storage health summary & toast feedback
+ *  - Safe Trash Bin for deleted books with one-click Restore
+ *  - Fullscreen "Whole Book" Focus Mode (Tauri native + non-blocking browser fallback)
  */
 export function useNotebook() {
   const [loading, setLoading] = useState(true);
-  const [pages, setPages] = useState<NotebookPage[]>([]);
-  const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [books, setBooks] = useState<NotebookBook[]>([]);
+  const [activeBookId, setActiveBookId] = useState<string | null>(null);
+  const [activeSide, setActiveSide] = useState<SpreadSide>('left');
   const [settings, setSettings] = useState<NotebookSettings>(DEFAULT_SETTINGS);
-  const [trash, setTrash] = useState<NotebookPage[]>([]);
+  const [trash, setTrash] = useState<NotebookBook[]>([]);
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [storageInfo, setStorageInfo] = useState<StorageInfo>({
     mode: isTauriRuntime() ? 'tauri-fs' : 'indexeddb',
-    locationLabel: isTauriRuntime() ? 'Documents/OldBookNotes/' : 'Browser IndexedDB',
+    locationLabel: isTauriRuntime() ? 'Documents/OldBookNotes/books/' : 'Browser IndexedDB',
+    bookCount: 0,
     pageCount: 0,
     backupCount: 0,
     trashCount: 0,
@@ -85,20 +92,20 @@ export function useNotebook() {
   const [lastSavedText, setLastSavedText] = useState<string>('Safe Local Auto-Save');
   const [flipTransition, setFlipTransition] = useState<FlipTransition | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const isFullscreenRef = useRef(false);
-  /** Tracks whether the browser natively entered Fullscreen API so `fullscreenchange` only exits when real. */
-  const browserEnteredFsRef = useRef(false);
   const [toast, setToast] = useState<NotebookToast | null>(null);
 
   /** Latest refs prevent stale closures inside debounced timers and shortcuts. */
-  const pagesRef = useRef<NotebookPage[]>([]);
-  const activePageIdRef = useRef<string | null>(null);
+  const booksRef = useRef<NotebookBook[]>([]);
+  const activeBookIdRef = useRef<string | null>(null);
+  const activeSideRef = useRef<SpreadSide>('left');
   const settingsRef = useRef<NotebookSettings>(DEFAULT_SETTINGS);
+  const isFullscreenRef = useRef(false);
+  const browserEnteredFsRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const flipTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const flipTokenRef = useRef(0);
-  const pendingPageToSaveRef = useRef<NotebookPage | null>(null);
+  const pendingBookToSaveRef = useRef<NotebookBook | null>(null);
 
   /** Undo / Redo stacks keyed by `page.id`. */
   const undoStacksRef = useRef<Map<string, PageHistoryEntry[]>>(new Map());
@@ -106,11 +113,14 @@ export function useNotebook() {
   const [historyVersion, setHistoryVersion] = useState(0);
 
   useEffect(() => {
-    pagesRef.current = pages;
-  }, [pages]);
+    booksRef.current = books;
+  }, [books]);
   useEffect(() => {
-    activePageIdRef.current = activePageId;
-  }, [activePageId]);
+    activeBookIdRef.current = activeBookId;
+  }, [activeBookId]);
+  useEffect(() => {
+    activeSideRef.current = activeSide;
+  }, [activeSide]);
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
@@ -120,9 +130,7 @@ export function useNotebook() {
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, onAction?: () => void) => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       setToast({ id: Date.now(), message, actionLabel, onAction });
       toastTimerRef.current = window.setTimeout(() => {
         setToast(null);
@@ -141,66 +149,62 @@ export function useNotebook() {
   }, []);
 
   /** Refreshes backup, trash, and storage summary counts for the popover. */
-  const refreshStoragePanels = useCallback(async (currentPageCount?: number) => {
+  const refreshStoragePanels = useCallback(async (overrideBooks?: NotebookBook[]) => {
+    const list = overrideBooks ?? booksRef.current;
+    const totalPages = list.reduce((sum, b) => sum + b.pages.length, 0);
     const [loadedTrash, loadedBackups] = await Promise.all([
       storageService.loadTrash(),
       storageService.loadBackups(),
     ]);
     setTrash(loadedTrash);
     setBackups(loadedBackups);
-    const info = await storageService.getStorageInfo(
-      currentPageCount ?? pagesRef.current.length
-    );
+    const info = await storageService.getStorageInfo(list.length, totalPages);
 
-    // Ask the Rust backend for the exact OS path when running inside Tauri.
     if (isTauriRuntime()) {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         const resolvedPath = await invoke<string>('get_notes_directory');
-        info.locationLabel = resolvedPath;
+        info.locationLabel = `${resolvedPath}\\books`;
       } catch {
-        // Keep the friendly default label if the command is unavailable.
+        // Keep friendly fallback label.
       }
     }
 
     setStorageInfo(info);
   }, []);
 
-  /** Immediately flushes any debounced page edit sitting in memory. */
+  /** Flushes any pending debounced book write atomically to disk. */
   const flushPendingSave = useCallback(async () => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
 
-    const pending = pendingPageToSaveRef.current;
+    const pending = pendingBookToSaveRef.current;
     if (!pending) return;
-    pendingPageToSaveRef.current = null;
+    pendingBookToSaveRef.current = null;
 
     setSaveStatus('saving');
     setLastSavedText('Saving…');
     try {
-      await storageService.savePage(pending);
+      await storageService.saveBook(pending);
       setSaveStatus('saved');
       setLastSavedText('Saved locally just now');
     } catch (err) {
-      console.error('[LapBook] Failed to save page:', err);
+      console.error('[LapBook] Failed to save book:', err);
       setSaveStatus('error');
       setLastSavedText('Save issue — retry');
     }
   }, []);
 
-  /** Schedules an atomic save 500ms after the user stops typing. */
+  /** Schedules an atomic save 500ms after the latest edit stops. */
   const scheduleSave = useCallback(
-    (page: NotebookPage) => {
-      pendingPageToSaveRef.current = page;
+    (book: NotebookBook) => {
+      pendingBookToSaveRef.current = book;
       setSaveStatus('saving');
       setLastSavedText('Saving…');
 
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
-
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         void flushPendingSave();
       }, AUTO_SAVE_DEBOUNCE_MS);
@@ -212,17 +216,15 @@ export function useNotebook() {
   const updateSettings = useCallback((patch: Partial<NotebookSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
-      if (patch.soundMuted !== undefined) {
-        soundEffects.setMuted(patch.soundMuted);
-      }
+      if (patch.soundMuted !== undefined) soundEffects.setMuted(patch.soundMuted);
       void storageService.saveMeta(next, true).catch((err) => {
-        console.warn('[LapBook] Failed to persist settings:', err);
+        console.warn('[LapBook] Failed to save settings:', err);
       });
       return next;
     });
   }, []);
 
-  /** Initial boot: read pages/settings, seed first-run notebook, run daily backup. */
+  /** Bootstraps books, performs automatic legacy migration, and takes daily backup. */
   useEffect(() => {
     let cancelled = false;
 
@@ -230,58 +232,60 @@ export function useNotebook() {
       try {
         await storageService.init();
         const meta = await storageService.loadMeta();
-        let loadedPages = await storageService.loadPages();
+        let loadedBooks = await storageService.loadBooks();
 
-        // Seed welcoming heirloom pages ONLY on the very first run.
-        if (!meta.initialized && loadedPages.length === 0) {
-          loadedPages = createStarterPages();
-          await storageService.saveAllPages(loadedPages);
+        if (!meta.initialized && loadedBooks.length === 0) {
+          loadedBooks = createStarterBooks();
+          await storageService.saveAllBooks(loadedBooks);
           await storageService.saveMeta(
-            { ...meta.settings, activePageId: loadedPages[0].id },
+            { ...meta.settings, activeBookId: loadedBooks[0].id },
             true
           );
-        } else if (loadedPages.length === 0) {
-          // Guarantee the open book always displays at least one writable sheet.
-          const blank = createBlankPage(1);
-          loadedPages = [blank];
-          await storageService.savePage(blank);
+        } else if (loadedBooks.length === 0) {
+          const fresh = createNewBook('My Notebook');
+          loadedBooks = [fresh];
+          await storageService.saveBook(fresh);
+          await storageService.saveMeta({ ...meta.settings, activeBookId: fresh.id }, true);
+        } else if (!meta.initialized) {
+          // Legacy pages were migrated into `loadedBooks`; mark initialized.
+          await storageService.saveMeta(
+            { ...meta.settings, activeBookId: loadedBooks[0].id },
+            true
+          );
         }
 
         const todayKey = toLocalDateKey();
         let nextSettings = meta.settings;
         soundEffects.setMuted(nextSettings.soundMuted);
 
-        // Automatic daily rolling backup snapshot.
-        if (nextSettings.lastBackupDate !== todayKey && loadedPages.length > 0) {
+        if (nextSettings.lastBackupDate !== todayKey && loadedBooks.length > 0) {
           try {
-            await storageService.createBackup(loadedPages, false);
+            await storageService.createBackup(loadedBooks, false);
             nextSettings = { ...nextSettings, lastBackupDate: todayKey };
             await storageService.saveMeta(nextSettings, true);
           } catch (err) {
-            console.warn('[LapBook] Automatic daily backup skipped:', err);
+            console.warn('[LapBook] Daily backup skipped:', err);
           }
         }
 
-        const preferredId = nextSettings.activePageId;
-        const resolvedActiveId =
-          loadedPages.some((p) => p.id === preferredId)
-            ? preferredId
-            : loadedPages[0].id;
+        const resolvedBookId = loadedBooks.some((b) => b.id === nextSettings.activeBookId)
+          ? nextSettings.activeBookId
+          : loadedBooks[0].id;
 
         if (cancelled) return;
-        setPages(loadedPages);
-        setActivePageId(resolvedActiveId);
+        setBooks(loadedBooks);
+        setActiveBookId(resolvedBookId);
         setSettings(nextSettings);
-        pagesRef.current = loadedPages;
-        activePageIdRef.current = resolvedActiveId;
+        booksRef.current = loadedBooks;
+        activeBookIdRef.current = resolvedBookId;
         settingsRef.current = nextSettings;
-        await refreshStoragePanels(loadedPages.length);
+        await refreshStoragePanels(loadedBooks);
       } catch (err) {
         console.error('[LapBook] Startup error:', err);
-        const fallback = createStarterPages();
+        const fallback = createStarterBooks();
         if (!cancelled) {
-          setPages(fallback);
-          setActivePageId(fallback[0].id);
+          setBooks(fallback);
+          setActiveBookId(fallback[0].id);
           setSaveStatus('error');
           setLastSavedText('Storage read warning');
         }
@@ -297,11 +301,11 @@ export function useNotebook() {
     };
   }, [refreshStoragePanels]);
 
-  /** Flush any pending save before closing the window or refreshing. */
+  /** Flush pending writes on unload / cleanup. */
   useEffect(() => {
     const onBeforeUnload = () => {
-      if (pendingPageToSaveRef.current) {
-        void storageService.savePage(pendingPageToSaveRef.current);
+      if (pendingBookToSaveRef.current) {
+        void storageService.saveBook(pendingBookToSaveRef.current);
       }
     };
     window.addEventListener('beforeunload', onBeforeUnload);
@@ -313,7 +317,7 @@ export function useNotebook() {
     };
   }, []);
 
-  /** Keep fullscreen UI state synchronized when the user exits native browser fullscreen via Esc. */
+  /** Sync with native browser fullscreen exits. */
   useEffect(() => {
     const handleBrowserFullscreen = () => {
       if (isTauriRuntime()) return;
@@ -322,7 +326,6 @@ export function useNotebook() {
         isFullscreenRef.current = true;
         setIsFullscreen(true);
       } else if (browserEnteredFsRef.current) {
-        // Only exit focus mode if the browser genuinely entered native fullscreen earlier.
         browserEnteredFsRef.current = false;
         isFullscreenRef.current = false;
         setIsFullscreen(false);
@@ -333,385 +336,653 @@ export function useNotebook() {
   }, []);
 
   /**
-   * Toggles Fullscreen "Whole Book" Focus Mode.
-   * Updates in-app spread state *immediately* so focus mode works reliably in
-   * Tauri desktop, standard browsers, and sandboxed/embedded WebViews alike,
-   * while requesting OS/browser fullscreen cleanly alongside it.
+   * Ensures the active book has an even page count when entering Fullscreen
+   * two-page spread mode so both left (`N`) and right (`N+1`) pages are writable.
    */
-  const toggleFullscreen = useCallback(async (forceState?: boolean) => {
-    const next = forceState ?? !isFullscreenRef.current;
-    isFullscreenRef.current = next;
-    setIsFullscreen(next);
+  const ensureSpreadPair = useCallback((book: NotebookBook): NotebookBook => {
+    if (book.pages.length % 2 === 0) return book;
+    const last = book.pages[book.pages.length - 1];
+    const extra = createBlankPage(book.pages.length + 1, {
+      font: last?.font ?? DEFAULT_FONT_ID,
+      fontSize: last?.fontSize ?? DEFAULT_FONT_SIZE,
+      inkColor: last?.inkColor ?? DEFAULT_INK_ID,
+      headingInk: last?.inkColor ?? DEFAULT_INK_ID,
+    });
+    return {
+      ...book,
+      pages: [...book.pages, extra],
+      updatedAt: new Date().toISOString(),
+    };
+  }, []);
 
-    if (isTauriRuntime()) {
-      try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        const win = getCurrentWindow();
-        await win.setFullscreen(next);
-      } catch (err) {
-        console.warn('[LapBook] Tauri fullscreen failed; keeping in-app focus mode:', err);
+  /** Toggles Fullscreen Two-Page Spread Focus Mode immediately & cleanly. */
+  const toggleFullscreen = useCallback(
+    async (forceState?: boolean) => {
+      const next = forceState ?? !isFullscreenRef.current;
+
+      // Guarantee even page pair when opening the two-page hardcover spread.
+      if (next) {
+        const list = booksRef.current;
+        const bIdx = list.findIndex((b) => b.id === activeBookIdRef.current);
+        if (bIdx >= 0 && list[bIdx].pages.length % 2 === 1) {
+          const paired = ensureSpreadPair(list[bIdx]);
+          const nextList = [...list];
+          nextList[bIdx] = paired;
+          setBooks(nextList);
+          booksRef.current = nextList;
+          void storageService.saveBook(paired);
+        }
+        setActiveSide('left');
       }
+
+      isFullscreenRef.current = next;
+      setIsFullscreen(next);
+
+      if (isTauriRuntime()) {
+        try {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          await getCurrentWindow().setFullscreen(next);
+        } catch (err) {
+          console.warn('[LapBook] Tauri fullscreen failed; keeping in-app spread:', err);
+        }
+        return;
+      }
+
+      try {
+        const hasNativeFs = Boolean(document.fullscreenElement);
+        if (next && !hasNativeFs && document.documentElement.requestFullscreen) {
+          void document.documentElement.requestFullscreen().catch(() => {
+            browserEnteredFsRef.current = false;
+          });
+        } else if (!next && hasNativeFs && document.exitFullscreen) {
+          browserEnteredFsRef.current = false;
+          void document.exitFullscreen().catch(() => {
+            // Ignore exit rejection gracefully.
+          });
+        }
+      } catch {
+        browserEnteredFsRef.current = false;
+      }
+    },
+    [ensureSpreadPair]
+  );
+
+  const activeBook = useMemo(
+    () => books.find((b) => b.id === activeBookId) ?? books[0] ?? null,
+    [books, activeBookId]
+  );
+
+  const currentPageIndex = activeBook
+    ? Math.max(0, Math.min(activeBook.pages.length - 1, activeBook.currentPageIndex))
+    : 0;
+  const currentSpreadIndex = Math.floor(currentPageIndex / 2);
+  const leftPageIndex = currentSpreadIndex * 2;
+  const rightPageIndex = leftPageIndex + 1;
+
+  const activeSinglePage = activeBook?.pages[currentPageIndex] ?? null;
+  const leftSpreadPage = activeBook?.pages[leftPageIndex] ?? null;
+  const rightSpreadPage = activeBook?.pages[rightPageIndex] ?? null;
+
+  /** Page that receives toolbar ink, font, size, B/I/U, undo/redo, and bookmark actions. */
+  const focusedPage = useMemo(() => {
+    if (!activeBook) return null;
+    if (!isFullscreen) return activeSinglePage;
+    return activeSide === 'right' && rightSpreadPage ? rightSpreadPage : leftSpreadPage;
+  }, [activeBook, activeSide, activeSinglePage, isFullscreen, leftSpreadPage, rightSpreadPage]);
+
+  /** Triggers a 3D flip overlay lasting `PAGE_FLIP_DURATION_MS`. */
+  const startFlipAnimation = useCallback((transition: Omit<FlipTransition, 'token'>) => {
+    if (flipTimerRef.current !== null) window.clearTimeout(flipTimerRef.current);
+    flipTokenRef.current += 1;
+    soundEffects.playPageFlip(transition.direction);
+    setFlipTransition({ ...transition, token: flipTokenRef.current });
+    flipTimerRef.current = window.setTimeout(() => {
+      setFlipTransition(null);
+      flipTimerRef.current = null;
+    }, PAGE_FLIP_DURATION_MS);
+  }, []);
+
+  /**
+   * Navigates backward one page (normal mode) or one full spread (fullscreen).
+   */
+  const goBack = useCallback(() => {
+    const list = booksRef.current;
+    const bIdx = list.findIndex((b) => b.id === activeBookIdRef.current);
+    if (bIdx === -1) return;
+    const book = list[bIdx];
+
+    if (isFullscreenRef.current) {
+      const curSpread = Math.floor(book.currentPageIndex / 2);
+      if (curSpread <= 0) return;
+
+      void flushPendingSave();
+      const targetSpread = curSpread - 1;
+      const targetLeftIdx = targetSpread * 2;
+
+      const leavingLeft = book.pages[curSpread * 2];
+      const arrivingRight = book.pages[targetLeftIdx + 1];
+      if (leavingLeft) {
+        startFlipAnimation({
+          direction: 'backward',
+          mode: 'spread',
+          frontPage: leavingLeft,
+          backPage: arrivingRight,
+        });
+      }
+
+      const updated: NotebookBook = {
+        ...book,
+        currentPageIndex: targetLeftIdx,
+        currentSpreadIndex: targetSpread,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = [...list];
+      nextList[bIdx] = updated;
+      setBooks(nextList);
+      booksRef.current = nextList;
+      setActiveSide('left');
+      void storageService.saveBook(updated);
       return;
     }
 
-    // Best-effort browser Fullscreen API — never blocks or reverts the in-app Whole Book view.
-    try {
-      const hasNativeFs = Boolean(document.fullscreenElement);
-      if (next && !hasNativeFs && document.documentElement.requestFullscreen) {
-        void document.documentElement.requestFullscreen().catch(() => {
-          browserEnteredFsRef.current = false;
-        });
-      } else if (!next && hasNativeFs && document.exitFullscreen) {
-        browserEnteredFsRef.current = false;
-        void document.exitFullscreen().catch(() => {
-          // Ignore exit rejection gracefully.
-        });
-      }
-    } catch {
-      browserEnteredFsRef.current = false;
+    if (book.currentPageIndex <= 0) return;
+    void flushPendingSave();
+    const targetIdx = book.currentPageIndex - 1;
+    const arrivingPage = book.pages[targetIdx];
+
+    if (arrivingPage) {
+      startFlipAnimation({
+        direction: 'backward',
+        mode: 'single',
+        frontPage: arrivingPage,
+      });
     }
-  }, []);
 
-  const activeIndex = useMemo(
-    () => pages.findIndex((p) => p.id === activePageId),
-    [pages, activePageId]
-  );
-
-  const activePage = activeIndex >= 0 ? pages[activeIndex] : pages[0] ?? null;
+    const updated: NotebookBook = {
+      ...book,
+      currentPageIndex: targetIdx,
+      currentSpreadIndex: Math.floor(targetIdx / 2),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = [...list];
+    nextList[bIdx] = updated;
+    setBooks(nextList);
+    booksRef.current = nextList;
+    void storageService.saveBook(updated);
+  }, [flushPendingSave, startFlipAnimation]);
 
   /**
-   * Transitions to another page with a realistic 3D CSS page-turn leaf.
-   * Flushes any unsaved edits first so zero characters are lost mid-flip.
+   * Navigates forward one page (normal mode) or one full spread (fullscreen).
+   *
+   * **Auto-Create Magic:** When already on the last page/spread of the current
+   * book, seamlessly appends 1 blank page (normal mode) or 2 blank pages (a new
+   * left/right spread in fullscreen), saves atomically, and flips right into it!
    */
-  const navigateToPage = useCallback(
-    (targetId: string, explicitDirection?: FlipDirection) => {
-      const list = pagesRef.current;
-      const currentId = activePageIdRef.current;
-      if (!currentId || currentId === targetId) return;
+  const goNext = useCallback(() => {
+    const list = booksRef.current;
+    const bIdx = list.findIndex((b) => b.id === activeBookIdRef.current);
+    if (bIdx === -1) return;
+    const book = list[bIdx];
+    const lastStyle = book.pages[book.pages.length - 1];
+    const styleSeed = {
+      font: lastStyle?.font ?? DEFAULT_FONT_ID,
+      fontSize: lastStyle?.fontSize ?? DEFAULT_FONT_SIZE,
+      inkColor: lastStyle?.inkColor ?? DEFAULT_INK_ID,
+      headingInk: lastStyle?.inkColor ?? DEFAULT_INK_ID,
+    };
 
-      const fromIdx = list.findIndex((p) => p.id === currentId);
-      const toIdx = list.findIndex((p) => p.id === targetId);
-      if (toIdx === -1) return;
+    void flushPendingSave();
 
-      void flushPendingSave();
+    if (isFullscreenRef.current) {
+      const curSpread = Math.floor(book.currentPageIndex / 2);
+      const nextSpread = curSpread + 1;
+      const nextLeftIdx = nextSpread * 2;
+      let nextPages = [...book.pages];
+      let createdNewSpread = false;
 
-      const direction: FlipDirection =
-        explicitDirection ?? (toIdx > fromIdx ? 'forward' : 'backward');
-      const fromPage = fromIdx >= 0 ? list[fromIdx] : null;
-      const toPage = list[toIdx];
-
-      soundEffects.playPageFlip(direction);
-
-      if (fromPage) {
-        if (flipTimerRef.current !== null) {
-          window.clearTimeout(flipTimerRef.current);
-        }
-        flipTokenRef.current += 1;
-        // Forward turns peel the outgoing page away; backward turns sweep the target page back onto the stack.
-        setFlipTransition({
-          token: flipTokenRef.current,
-          direction,
-          leafPage: direction === 'forward' ? fromPage : toPage,
-        });
-        flipTimerRef.current = window.setTimeout(() => {
-          setFlipTransition(null);
-          flipTimerRef.current = null;
-        }, PAGE_FLIP_DURATION_MS);
+      while (nextPages.length <= nextLeftIdx + 1) {
+        nextPages.push(createBlankPage(nextPages.length + 1, styleSeed));
+        createdNewSpread = true;
       }
 
-      setActivePageId(targetId);
-      activePageIdRef.current = targetId;
-      updateSettings({ activePageId: targetId });
-    },
-    [flushPendingSave, updateSettings]
-  );
+      const leavingRight = book.pages[curSpread * 2 + 1] ?? book.pages[curSpread * 2];
+      const arrivingLeft = nextPages[nextLeftIdx];
+      if (leavingRight) {
+        startFlipAnimation({
+          direction: 'forward',
+          mode: 'spread',
+          frontPage: leavingRight,
+          backPage: arrivingLeft,
+        });
+      }
 
-  const goBack = useCallback(() => {
-    const list = pagesRef.current;
-    const idx = list.findIndex((p) => p.id === activePageIdRef.current);
-    if (idx > 0) {
-      navigateToPage(list[idx - 1].id, 'backward');
+      const updated: NotebookBook = {
+        ...book,
+        pages: nextPages,
+        currentPageIndex: nextLeftIdx,
+        currentSpreadIndex: nextSpread,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = [...list];
+      nextList[bIdx] = updated;
+      setBooks(nextList);
+      booksRef.current = nextList;
+      setActiveSide('left');
+      void storageService.saveBook(updated);
+      setSaveStatus('saved');
+      setLastSavedText(createdNewSpread ? 'New spread added' : 'Saved locally just now');
+      return;
     }
-  }, [navigateToPage]);
 
-  const goNext = useCallback(() => {
-    const list = pagesRef.current;
-    const idx = list.findIndex((p) => p.id === activePageIdRef.current);
-    if (idx >= 0 && idx < list.length - 1) {
-      navigateToPage(list[idx + 1].id, 'forward');
+    // Normal single-page view: append a blank page automatically past the final page.
+    let nextPages = [...book.pages];
+    const targetIdx = book.currentPageIndex + 1;
+    let createdNewPage = false;
+    if (targetIdx >= nextPages.length) {
+      nextPages.push(createBlankPage(nextPages.length + 1, styleSeed));
+      createdNewPage = true;
     }
-  }, [navigateToPage]);
 
-  /** Applies an edit to the active page, optionally recording an Undo snapshot. */
-  const updateActivePage = useCallback(
-    (patch: Partial<NotebookPage>, recordHistory = false) => {
-      const currentId = activePageIdRef.current;
-      if (!currentId) return;
+    const leavingPage = book.pages[book.currentPageIndex];
+    if (leavingPage) {
+      startFlipAnimation({
+        direction: 'forward',
+        mode: 'single',
+        frontPage: leavingPage,
+      });
+    }
 
-      const list = pagesRef.current;
-      const idx = list.findIndex((p) => p.id === currentId);
-      if (idx === -1) return;
+    const updated: NotebookBook = {
+      ...book,
+      pages: nextPages,
+      currentPageIndex: targetIdx,
+      currentSpreadIndex: Math.floor(targetIdx / 2),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = [...list];
+    nextList[bIdx] = updated;
+    setBooks(nextList);
+    booksRef.current = nextList;
+    void storageService.saveBook(updated);
+    setSaveStatus('saved');
+    setLastSavedText(createdNewPage ? 'New page added' : 'Saved locally just now');
+  }, [flushPendingSave, startFlipAnimation]);
 
-      const existing = list[idx];
+  /** Updates a specific page inside the active book, recording Undo snapshots cleanly. */
+  const updatePageById = useCallback(
+    (pageId: string, patch: Partial<NotebookPage>, recordHistory = false) => {
+      const list = booksRef.current;
+      const bIdx = list.findIndex((b) => b.id === activeBookIdRef.current);
+      if (bIdx === -1) return;
+      const book = list[bIdx];
+      const pIdx = book.pages.findIndex((p) => p.id === pageId);
+      if (pIdx === -1) return;
+
+      const existing = book.pages[pIdx];
       if (recordHistory) {
-        const stack = undoStacksRef.current.get(currentId) ?? [];
+        const stack = undoStacksRef.current.get(pageId) ?? [];
         stack.push(extractHistoryEntry(existing));
         if (stack.length > MAX_UNDO_DEPTH) stack.shift();
-        undoStacksRef.current.set(currentId, stack);
-        redoStacksRef.current.set(currentId, []);
+        undoStacksRef.current.set(pageId, stack);
+        redoStacksRef.current.set(pageId, []);
         setHistoryVersion((v) => v + 1);
       }
 
-      const updated: NotebookPage = {
+      const updatedPage: NotebookPage = {
         ...existing,
         ...patch,
         updatedAt: new Date().toISOString(),
       };
+      const nextPages = [...book.pages];
+      nextPages[pIdx] = updatedPage;
 
+      const updatedBook: NotebookBook = {
+        ...book,
+        pages: nextPages,
+        updatedAt: new Date().toISOString(),
+      };
       const nextList = [...list];
-      nextList[idx] = updated;
-      setPages(nextList);
-      pagesRef.current = nextList;
-      scheduleSave(updated);
+      nextList[bIdx] = updatedBook;
+      setBooks(nextList);
+      booksRef.current = nextList;
+      scheduleSave(updatedBook);
     },
     [scheduleSave]
   );
 
-  /** Undoes the latest recorded snapshot change on the current page. */
-  const undoActivePage = useCallback(() => {
-    const currentId = activePageIdRef.current;
-    if (!currentId) return false;
-    const stack = undoStacksRef.current.get(currentId);
+  /** Updates whichever page currently holds focus (normal page or left/right spread side). */
+  const updateFocusedPage = useCallback(
+    (patch: Partial<NotebookPage>, recordHistory = false) => {
+      const list = booksRef.current;
+      const book = list.find((b) => b.id === activeBookIdRef.current);
+      if (!book) return;
+
+      const targetIdx = isFullscreenRef.current
+        ? Math.floor(book.currentPageIndex / 2) * 2 + (activeSideRef.current === 'right' ? 1 : 0)
+        : book.currentPageIndex;
+      const target = book.pages[targetIdx] ?? book.pages[0];
+      if (!target) return;
+      updatePageById(target.id, patch, recordHistory);
+    },
+    [updatePageById]
+  );
+
+  const undoFocusedPage = useCallback(() => {
+    const target = focusedPage;
+    if (!target) return false;
+    const stack = undoStacksRef.current.get(target.id);
     if (!stack || stack.length === 0) return false;
 
-    const list = pagesRef.current;
-    const idx = list.findIndex((p) => p.id === currentId);
-    if (idx === -1) return false;
-
-    const current = list[idx];
     const previous = stack.pop()!;
-    const redoStack = redoStacksRef.current.get(currentId) ?? [];
-    redoStack.push(extractHistoryEntry(current));
-    redoStacksRef.current.set(currentId, redoStack);
+    const redoStack = redoStacksRef.current.get(target.id) ?? [];
+    redoStack.push(extractHistoryEntry(target));
+    redoStacksRef.current.set(target.id, redoStack);
     setHistoryVersion((v) => v + 1);
 
-    const restored: NotebookPage = {
-      ...current,
-      ...previous,
-      updatedAt: new Date().toISOString(),
-    };
-    const nextList = [...list];
-    nextList[idx] = restored;
-    setPages(nextList);
-    pagesRef.current = nextList;
-    scheduleSave(restored);
+    updatePageById(target.id, previous, false);
     return true;
-  }, [scheduleSave]);
+  }, [focusedPage, updatePageById]);
 
-  /** Redoes a previously undone snapshot change on the current page. */
-  const redoActivePage = useCallback(() => {
-    const currentId = activePageIdRef.current;
-    if (!currentId) return false;
-    const redoStack = redoStacksRef.current.get(currentId);
+  const redoFocusedPage = useCallback(() => {
+    const target = focusedPage;
+    if (!target) return false;
+    const redoStack = redoStacksRef.current.get(target.id);
     if (!redoStack || redoStack.length === 0) return false;
 
-    const list = pagesRef.current;
-    const idx = list.findIndex((p) => p.id === currentId);
-    if (idx === -1) return false;
-
-    const current = list[idx];
     const nextSnap = redoStack.pop()!;
-    const undoStack = undoStacksRef.current.get(currentId) ?? [];
-    undoStack.push(extractHistoryEntry(current));
-    undoStacksRef.current.set(currentId, undoStack);
+    const undoStack = undoStacksRef.current.get(target.id) ?? [];
+    undoStack.push(extractHistoryEntry(target));
+    undoStacksRef.current.set(target.id, undoStack);
     setHistoryVersion((v) => v + 1);
 
-    const restored: NotebookPage = {
-      ...current,
-      ...nextSnap,
-      updatedAt: new Date().toISOString(),
-    };
-    const nextList = [...list];
-    nextList[idx] = restored;
-    setPages(nextList);
-    pagesRef.current = nextList;
-    scheduleSave(restored);
+    updatePageById(target.id, nextSnap, false);
     return true;
-  }, [scheduleSave]);
+  }, [focusedPage, updatePageById]);
 
   const canUndo = useMemo(() => {
     void historyVersion;
-    if (!activePageId) return false;
-    return (undoStacksRef.current.get(activePageId)?.length ?? 0) > 0;
-  }, [activePageId, historyVersion]);
+    if (!focusedPage) return false;
+    return (undoStacksRef.current.get(focusedPage.id)?.length ?? 0) > 0;
+  }, [focusedPage, historyVersion]);
 
   const canRedo = useMemo(() => {
     void historyVersion;
-    if (!activePageId) return false;
-    return (redoStacksRef.current.get(activePageId)?.length ?? 0) > 0;
-  }, [activePageId, historyVersion]);
+    if (!focusedPage) return false;
+    return (redoStacksRef.current.get(focusedPage.id)?.length ?? 0) > 0;
+  }, [focusedPage, historyVersion]);
 
-  /** Creates a new blank page inheriting the current handwriting font & ink comfort. */
-  const createNewPage = useCallback(async () => {
-    await flushPendingSave();
-    const list = pagesRef.current;
-    const current = list.find((p) => p.id === activePageIdRef.current);
+  /** Toggles the crimson silk ribbon bookmark on the specified or currently focused page. */
+  const toggleBookmark = useCallback(async (pageId?: string) => {
+    const list = booksRef.current;
+    const bIdx = list.findIndex((b) => b.id === activeBookIdRef.current);
+    if (bIdx === -1) return;
+    const book = list[bIdx];
 
-    const chosenInk = current?.inkColor ?? (DEFAULT_INK_ID as InkId);
-    const newPage = createBlankPage(list.length + 1, {
-      font: current?.font ?? (DEFAULT_FONT_ID as FontId),
-      fontSize: current?.fontSize ?? DEFAULT_FONT_SIZE,
-      inkColor: chosenInk,
-      headingInk: chosenInk,
-    });
+    const fallbackIdx = isFullscreenRef.current
+      ? Math.floor(book.currentPageIndex / 2) * 2 + (activeSideRef.current === 'right' ? 1 : 0)
+      : book.currentPageIndex;
+    const pIdx = pageId
+      ? book.pages.findIndex((p) => p.id === pageId)
+      : fallbackIdx;
+    if (pIdx < 0 || pIdx >= book.pages.length) return;
 
-    const nextList = [...list, newPage];
-    setPages(nextList);
-    pagesRef.current = nextList;
-    await storageService.savePage(newPage);
-    setStorageInfo((prev) => ({ ...prev, pageCount: nextList.length }));
+    const nextBookmarked = !book.pages[pIdx].bookmarked;
+    soundEffects.playRibbonToggle(nextBookmarked);
 
-    navigateToPage(newPage.id, 'forward');
-  }, [flushPendingSave, navigateToPage]);
+    const nextPages = [...book.pages];
+    nextPages[pIdx] = {
+      ...nextPages[pIdx],
+      bookmarked: nextBookmarked,
+      updatedAt: new Date().toISOString(),
+    };
 
-  /** Toggles the crimson silk ribbon bookmark on the active (or specified) page. */
-  const toggleBookmark = useCallback(
-    async (pageId?: string) => {
-      const targetId = pageId ?? activePageIdRef.current;
-      if (!targetId) return;
-      const list = pagesRef.current;
-      const idx = list.findIndex((p) => p.id === targetId);
+    const updatedBook: NotebookBook = {
+      ...book,
+      pages: nextPages,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = [...list];
+    nextList[bIdx] = updatedBook;
+    setBooks(nextList);
+    booksRef.current = nextList;
+    await storageService.saveBook(updatedBook);
+    setSaveStatus('saved');
+    setLastSavedText(nextBookmarked ? 'Page bookmarked' : 'Bookmark removed');
+  }, []);
+
+  /* ==========================================================================
+   * Book Library Management (`MY BOOKS` sidebar)
+   * ======================================================================== */
+
+  /** Switches directly to another book on the leather spine shelf. */
+  const selectBook = useCallback(
+    async (bookId: string) => {
+      if (bookId === activeBookIdRef.current) return;
+      await flushPendingSave();
+
+      const list = booksRef.current;
+      const idx = list.findIndex((b) => b.id === bookId);
       if (idx === -1) return;
 
-      const nextBookmarked = !list[idx].bookmarked;
-      soundEffects.playRibbonToggle(nextBookmarked);
+      let targetBook = list[idx];
+      if (isFullscreenRef.current && targetBook.pages.length % 2 === 1) {
+        targetBook = ensureSpreadPair(targetBook);
+        const nextList = [...list];
+        nextList[idx] = targetBook;
+        setBooks(nextList);
+        booksRef.current = nextList;
+        void storageService.saveBook(targetBook);
+      }
 
-      const updated: NotebookPage = {
-        ...list[idx],
-        bookmarked: nextBookmarked,
+      soundEffects.playPageFlip('forward');
+      setActiveBookId(bookId);
+      activeBookIdRef.current = bookId;
+      setActiveSide('left');
+      updateSettings({ activeBookId: bookId });
+    },
+    [ensureSpreadPair, flushPendingSave, updateSettings]
+  );
+
+  /** Jumps straight to a specific book + page (used by cross-book live search). */
+  const jumpToBookPage = useCallback(
+    async (bookId: string, pageIndex: number) => {
+      await flushPendingSave();
+      const list = booksRef.current;
+      const bIdx = list.findIndex((b) => b.id === bookId);
+      if (bIdx === -1) return;
+
+      let target = list[bIdx];
+      const clampedIdx = Math.max(0, Math.min(target.pages.length - 1, pageIndex));
+      const nextSpread = Math.floor(clampedIdx / 2);
+
+      const updated: NotebookBook = {
+        ...target,
+        currentPageIndex: clampedIdx,
+        currentSpreadIndex: nextSpread,
         updatedAt: new Date().toISOString(),
       };
+      const ensured =
+        isFullscreenRef.current && updated.pages.length % 2 === 1
+          ? ensureSpreadPair(updated)
+          : updated;
+
       const nextList = [...list];
-      nextList[idx] = updated;
-      setPages(nextList);
-      pagesRef.current = nextList;
-      await storageService.savePage(updated);
-      setSaveStatus('saved');
-      setLastSavedText(nextBookmarked ? 'Page bookmarked' : 'Bookmark removed');
+      nextList[bIdx] = ensured;
+      setBooks(nextList);
+      booksRef.current = nextList;
+
+      soundEffects.playPageFlip('forward');
+      setActiveBookId(bookId);
+      activeBookIdRef.current = bookId;
+      setActiveSide(clampedIdx % 2 === 1 && isFullscreenRef.current ? 'right' : 'left');
+      updateSettings({ activeBookId: bookId });
+      void storageService.saveBook(ensured);
     },
-    []
+    [ensureSpreadPair, flushPendingSave, updateSettings]
   );
 
-  /** Restores a page from the local Trash Bin back into the notebook. */
-  const restoreTrashedPage = useCallback(
-    async (trashedPage: NotebookPage, jumpToRestored = true) => {
+  /** Creates a brand-new book with 2 blank pages (left/right spread) and opens it. */
+  const createBook = useCallback(
+    async (title: string) => {
       await flushPendingSave();
-      const nextNumber = pagesRef.current.length + 1;
-      const restored = await storageService.restoreFromTrash(trashedPage, nextNumber);
-      const nextList = [...pagesRef.current, restored].map((p, i) => ({
-        ...p,
-        pageNumber: i + 1,
-      }));
-      setPages(nextList);
-      pagesRef.current = nextList;
-      await refreshStoragePanels(nextList.length);
-      if (jumpToRestored) {
-        navigateToPage(restored.id, 'forward');
+      const currentBook = booksRef.current.find((b) => b.id === activeBookIdRef.current);
+      const lastPage = currentBook?.pages[currentBook.pages.length - 1];
+
+      const book = createNewBook(title, {
+        font: lastPage?.font ?? DEFAULT_FONT_ID,
+        fontSize: lastPage?.fontSize ?? DEFAULT_FONT_SIZE,
+        inkColor: lastPage?.inkColor ?? DEFAULT_INK_ID,
+      });
+
+      const nextList = [...booksRef.current, book];
+      setBooks(nextList);
+      booksRef.current = nextList;
+      await storageService.saveBook(book);
+
+      soundEffects.playPageFlip('forward');
+      setActiveBookId(book.id);
+      activeBookIdRef.current = book.id;
+      setActiveSide('left');
+      updateSettings({ activeBookId: book.id });
+      await refreshStoragePanels(nextList);
+      showToast(`Created "${book.title}"`);
+    },
+    [flushPendingSave, refreshStoragePanels, showToast, updateSettings]
+  );
+
+  /** Renames any book in the library cleanly and writes atomically. */
+  const renameBook = useCallback(async (bookId: string, rawTitle: string) => {
+    const title = rawTitle.trim();
+    if (!title) return;
+
+    const list = booksRef.current;
+    const idx = list.findIndex((b) => b.id === bookId);
+    if (idx === -1 || list[idx].title === title) return;
+
+    const updated: NotebookBook = {
+      ...list[idx],
+      title,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = [...list];
+    nextList[idx] = updated;
+    setBooks(nextList);
+    booksRef.current = nextList;
+    await storageService.saveBook(updated);
+    setSaveStatus('saved');
+    setLastSavedText('Book renamed');
+  }, []);
+
+  /** Restores a soft-deleted book from `trash/` back into the library. */
+  const restoreTrashedBook = useCallback(
+    async (trashedBook: NotebookBook, switchToBook = true) => {
+      await flushPendingSave();
+      const restored = await storageService.restoreBookFromTrash(trashedBook);
+      const nextList = [...booksRef.current, restored];
+      setBooks(nextList);
+      booksRef.current = nextList;
+      await refreshStoragePanels(nextList);
+      if (switchToBook) {
+        setActiveBookId(restored.id);
+        activeBookIdRef.current = restored.id;
+        updateSettings({ activeBookId: restored.id });
       }
-      showToast(`Restored "${restored.heading || `Page ${restored.pageNumber}`}"`);
+      showToast(`Restored "${restored.title}"`);
     },
-    [flushPendingSave, navigateToPage, refreshStoragePanels, showToast]
+    [flushPendingSave, refreshStoragePanels, showToast, updateSettings]
   );
 
-  /** Soft-deletes a page into `trash/` and offers an immediate Undo toast. */
-  const deletePage = useCallback(
-    async (pageId: string) => {
+  /** Soft-deletes a book into `trash/{bookId}.json` with an immediate Undo toast. */
+  const deleteBook = useCallback(
+    async (bookId: string) => {
       await flushPendingSave();
-      const list = pagesRef.current;
-      const idx = list.findIndex((p) => p.id === pageId);
+      const list = booksRef.current;
+      const idx = list.findIndex((b) => b.id === bookId);
       if (idx === -1) return;
 
       const target = list[idx];
-      const trashed = await storageService.movePageToTrash(target);
-      let remaining = list.filter((p) => p.id !== pageId);
+      const trashed = await storageService.moveBookToTrash(target);
+      let remaining = list.filter((b) => b.id !== bookId);
 
-      // Keep the book open with at least one writable sheet.
+      // Keep the desk warm with at least one writable notebook.
       if (remaining.length === 0) {
-        const blank = createBlankPage(1);
-        await storageService.savePage(blank);
-        remaining = [blank];
-      } else {
-        remaining = remaining.map((p, i) => ({ ...p, pageNumber: i + 1 }));
-        await storageService.saveAllPages(remaining);
+        const fresh = createNewBook('My Notebook');
+        await storageService.saveBook(fresh);
+        remaining = [fresh];
       }
 
-      setPages(remaining);
-      pagesRef.current = remaining;
+      setBooks(remaining);
+      booksRef.current = remaining;
 
-      if (activePageIdRef.current === pageId) {
+      if (activeBookIdRef.current === bookId) {
         const nextActive = remaining[Math.max(0, Math.min(idx, remaining.length - 1))];
-        setActivePageId(nextActive.id);
-        activePageIdRef.current = nextActive.id;
-        updateSettings({ activePageId: nextActive.id });
+        setActiveBookId(nextActive.id);
+        activeBookIdRef.current = nextActive.id;
+        setActiveSide('left');
+        updateSettings({ activeBookId: nextActive.id });
       }
 
-      await refreshStoragePanels(remaining.length);
-      showToast(
-        `Moved "${target.heading || `Page ${target.pageNumber}`}" to Trash`,
-        'Undo',
-        () => {
-          void restoreTrashedPage(trashed, true);
-        }
-      );
+      await refreshStoragePanels(remaining);
+      showToast(`Moved "${target.title}" to Trash`, 'Undo', () => {
+        void restoreTrashedBook(trashed, true);
+      });
     },
-    [flushPendingSave, refreshStoragePanels, restoreTrashedPage, showToast, updateSettings]
+    [flushPendingSave, refreshStoragePanels, restoreTrashedBook, showToast, updateSettings]
   );
 
   const permanentlyDeleteTrash = useCallback(
-    async (pageId: string) => {
-      await storageService.permanentlyDeleteTrashItem(pageId);
-      await refreshStoragePanels(pagesRef.current.length);
+    async (bookId: string) => {
+      await storageService.permanentlyDeleteTrashBook(bookId);
+      await refreshStoragePanels();
     },
     [refreshStoragePanels]
   );
 
   const emptyTrash = useCallback(async () => {
     await storageService.emptyTrash();
-    await refreshStoragePanels(pagesRef.current.length);
+    await refreshStoragePanels();
     showToast('Trash bin emptied');
   }, [refreshStoragePanels, showToast]);
 
   const createManualBackup = useCallback(async () => {
     await flushPendingSave();
-    await storageService.createBackup(pagesRef.current, true);
-    await refreshStoragePanels(pagesRef.current.length);
-    showToast('Local backup snapshot created');
+    await storageService.createBackup(booksRef.current, true);
+    await refreshStoragePanels();
+    showToast('Library snapshot created');
   }, [flushPendingSave, refreshStoragePanels, showToast]);
 
   const restoreBackupSnapshot = useCallback(
     async (snapshot: BackupSnapshot) => {
-      if (!snapshot.pages.length) return;
+      if (!snapshot.books.length) return;
       await flushPendingSave();
-      // Always take a safety snapshot of current pages before replacing them.
-      await storageService.createBackup(pagesRef.current, true);
-      const normalized = snapshot.pages.map((p, i) => ({ ...p, pageNumber: i + 1 }));
-      await storageService.saveAllPages(normalized);
-      setPages(normalized);
-      pagesRef.current = normalized;
-      setActivePageId(normalized[0].id);
-      activePageIdRef.current = normalized[0].id;
-      updateSettings({ activePageId: normalized[0].id });
-      await refreshStoragePanels(normalized.length);
-      showToast(`Restored backup (${normalized.length} pages)`);
+      await storageService.createBackup(booksRef.current, true);
+      await storageService.saveAllBooks(snapshot.books);
+      setBooks(snapshot.books);
+      booksRef.current = snapshot.books;
+      setActiveBookId(snapshot.books[0].id);
+      activeBookIdRef.current = snapshot.books[0].id;
+      setActiveSide('left');
+      updateSettings({ activeBookId: snapshot.books[0].id });
+      await refreshStoragePanels(snapshot.books);
+      showToast(`Restored backup (${snapshot.books.length} books)`);
     },
     [flushPendingSave, refreshStoragePanels, showToast, updateSettings]
   );
 
   return {
     loading,
-    pages,
-    activePage,
-    activeIndex,
+    books,
+    activeBook,
+    activeSide,
+    setActiveSide,
+    currentPageIndex,
+    currentSpreadIndex,
+    leftPageIndex,
+    rightPageIndex,
+    activeSinglePage,
+    leftSpreadPage,
+    rightSpreadPage,
+    focusedPage,
     settings,
     trash,
     backups,
@@ -726,22 +997,25 @@ export function useNotebook() {
     dismissToast,
     showToast,
     updateSettings,
-    updateActivePage,
+    updatePageById,
+    updateFocusedPage,
     flushPendingSave,
-    navigateToPage,
-    goBack,
-    goNext,
-    createNewPage,
-    toggleBookmark,
-    deletePage,
-    restoreTrashedPage,
+    selectBook,
+    jumpToBookPage,
+    createBook,
+    renameBook,
+    deleteBook,
+    restoreTrashedBook,
     permanentlyDeleteTrash,
     emptyTrash,
+    goBack,
+    goNext,
+    toggleBookmark,
     createManualBackup,
     restoreBackupSnapshot,
     refreshStoragePanels,
     toggleFullscreen,
-    undoActivePage,
-    redoActivePage,
+    undoFocusedPage,
+    redoFocusedPage,
   };
 }
