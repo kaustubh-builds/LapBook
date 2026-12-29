@@ -30,3 +30,6 @@ desktop.ini
 
 # Temporary files
 *.tmp
+
+# Downloaded release installers (published on GitHub Releases)
+releases/
