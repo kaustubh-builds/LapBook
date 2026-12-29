@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="LapBook — A lightweight, offline-first old book desktop notebook with fountain-pen inks, ruled parchment pages, and realistic 3D page-turn animation."
+    />
+    <title>LapBook — Old Book Notebook</title>
+    <!-- Pre-paint dark leather background avoids a stark white flash on launch -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: #2f1f15;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
