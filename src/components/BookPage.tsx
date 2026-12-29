@@ -36,11 +36,14 @@ interface BookPageProps {
   page: NotebookPage;
   pageIndex?: number;
   totalPages: number;
+  /** Identifies single-page view vs left/right halves of the fullscreen open spread. */
+  spreadSide?: 'single' | 'left' | 'right';
   /** Non-interactive mode used for the animated turning leaf inside `PageFlipStage`. */
   readOnly?: boolean;
   onUpdate?: (patch: Partial<NotebookPage>, recordHistory?: boolean) => void;
   onToggleBookmark?: () => void;
   onFormattingChange?: (state: ActiveFormattingState) => void;
+  onFocusSide?: () => void;
   onUndo?: () => boolean;
   onRedo?: () => boolean;
   onCornerPrev?: () => void;
@@ -168,10 +171,12 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
       page,
       pageIndex = page.pageNumber - 1,
       totalPages,
+      spreadSide = 'single',
       readOnly = false,
       onUpdate,
       onToggleBookmark,
       onFormattingChange,
+      onFocusSide,
       onUndo,
       onRedo,
       onCornerPrev,
@@ -604,9 +609,16 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
 
     return (
       <article
-        className="parchment-page"
+        className={`parchment-page ${
+          spreadSide === 'left'
+            ? 'parchment-spread-left'
+            : spreadSide === 'right'
+            ? 'parchment-spread-right'
+            : ''
+        }`}
         style={paperStyle}
         aria-label={`Page ${page.pageNumber}: ${page.heading || 'Untitled'}`}
+        onMouseDown={readOnly ? undefined : onFocusSide}
       >
         {/* Thin vertical pink-red margin line running top-to-bottom */}
         <div className="parchment-margin-line" aria-hidden="true" />
@@ -636,6 +648,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               onChange={handleHeadingChange}
               onKeyDown={handleHeadingKeyDown}
               onFocus={() => {
+                onFocusSide?.();
                 headingFocusedRef.current = true;
               }}
               onBlur={() => {
@@ -704,6 +717,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
               onKeyUp={captureSelection}
               onMouseUp={captureSelection}
               onFocus={() => {
+                onFocusSide?.();
                 headingFocusedRef.current = false;
                 captureSelection();
               }}
@@ -725,7 +739,7 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
           </span>
         </footer>
 
-        {/* Subtle tactile corner-curl triggers (invisible until hovering the bottom corners) */}
+        {/* Subtle tactile corner-curl triggers (bottom-right always creates/turns next page!) */}
         {!readOnly && pageIndex > 0 && onCornerPrev && (
           <button
             type="button"
@@ -735,12 +749,16 @@ export const BookPage = forwardRef<BookPageHandle, BookPageProps>(
             aria-label="Turn corner to previous page"
           />
         )}
-        {!readOnly && pageIndex < totalPages - 1 && onCornerNext && (
+        {!readOnly && onCornerNext && (
           <button
             type="button"
             className="page-corner-curl page-corner-next"
             onClick={onCornerNext}
-            title="Turn to next page (Ctrl+→)"
+            title={
+              pageIndex >= totalPages - 1
+                ? 'Turn past last page to create a fresh blank page (Ctrl+→)'
+                : 'Turn to next page (Ctrl+→)'
+            }
             aria-label="Turn corner to next page"
           />
         )}

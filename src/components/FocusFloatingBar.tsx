@@ -9,9 +9,12 @@ import {
 } from './Icons';
 
 interface FocusFloatingBarProps {
-  activePage: NotebookPage;
-  pageIndex: number;
+  bookTitle: string;
+  focusedPage: NotebookPage;
+  leftPageNumber: number;
+  rightPageNumber: number;
   totalPages: number;
+  canGoBack: boolean;
   onSelectInk: (inkId: InkId) => void;
   onBack: () => void;
   onNext: () => void;
@@ -20,34 +23,34 @@ interface FocusFloatingBarProps {
 
 /**
  * Minimal auto-hiding floating pill bar revealed when hovering near the top
- * edge during Fullscreen / Focus Mode.
+ * edge during Fullscreen Open Two-Page Spread mode.
  *
- * Strictly displays only the requested distraction-free essentials:
- *   - Ink swatches (Black / Blue / Red) with nib highlight
- *   - `< Back` / `Next >`
- *   - Page indicator (`Page X of Y`)
- *   - `Exit Fullscreen (Esc)`
+ * Displays only: Black/Blue/Red ink swatches, `< Back`, Book Title &
+ * `Page X–Y of Z`, `Next >`, and `Exit Fullscreen (Esc)`.
  */
 export function FocusFloatingBar({
-  activePage,
-  pageIndex,
+  bookTitle,
+  focusedPage,
+  leftPageNumber,
+  rightPageNumber,
   totalPages,
+  canGoBack,
   onSelectInk,
   onBack,
   onNext,
   onExitFocus,
 }: FocusFloatingBarProps) {
   return (
-    <div className="focus-hover-zone" aria-label="Fullscreen controls">
+    <div className="focus-hover-zone" aria-label="Fullscreen spread controls">
       <div className="focus-floating-bar">
-        {/* Ink swatches (Black / Blue / Red) — `onMouseDown` preserves editor selection */}
+        {/* Ink swatches (Black / Blue / Red) — preserves selection via onMouseDown */}
         <div
-          className="flex items-center gap-2 pr-1"
+          className="flex items-center gap-2 pr-1 shrink-0"
           role="radiogroup"
           aria-label="Fountain pen ink color"
         >
           {INK_OPTIONS.map((ink) => {
-            const active = activePage.inkColor === ink.id;
+            const active = focusedPage.inkColor === ink.id;
             return (
               <button
                 key={ink.id}
@@ -57,7 +60,7 @@ export function FocusFloatingBar({
                 data-active={active ? 'true' : 'false'}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onSelectInk(ink.id)}
-                className="ink-swatch w-6 h-6"
+                className="ink-swatch"
                 style={
                   {
                     width: '24px',
@@ -83,33 +86,35 @@ export function FocusFloatingBar({
 
         <div className="toolbar-divider" aria-hidden="true" />
 
-        {/* `< Back` / Page Indicator / `Next >` */}
+        {/* `< Back` */}
         <button
           type="button"
-          className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2"
+          className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2 shrink-0"
           onClick={onBack}
-          disabled={pageIndex <= 0}
-          title="Previous page (Ctrl+←)"
-          aria-label="Previous page"
+          disabled={!canGoBack}
+          title="Previous spread (Ctrl+←)"
+          aria-label="Previous spread"
         >
           <ChevronLeftIcon size={13} />
           <span>Back</span>
         </button>
 
+        {/* Book title & `Page X–Y of Z` */}
         <span
-          className="text-[12px] font-semibold text-[#5b4933] tabular-nums select-none px-1.5 whitespace-nowrap"
+          className="text-[12px] font-semibold text-[#5b4933] tabular-nums select-none px-1.5 whitespace-nowrap max-w-[260px] truncate"
           style={{ fontFamily: 'var(--serif-ui)' }}
+          title={`${bookTitle} — Page ${leftPageNumber}–${rightPageNumber} of ${totalPages}`}
         >
-          Page {pageIndex + 1} of {totalPages}
+          {bookTitle} · Page {leftPageNumber}–{rightPageNumber} of {totalPages}
         </span>
 
+        {/* `Next >` (always enabled; creates a new spread past the last page!) */}
         <button
           type="button"
-          className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2"
+          className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2 shrink-0"
           onClick={onNext}
-          disabled={pageIndex >= totalPages - 1}
-          title="Next page (Ctrl+→)"
-          aria-label="Next page"
+          title="Next spread — creates new pages automatically at the end (Ctrl+→)"
+          aria-label="Next spread"
         >
           <span>Next</span>
           <ChevronRightIcon size={13} />
@@ -121,7 +126,7 @@ export function FocusFloatingBar({
         <button
           type="button"
           onClick={onExitFocus}
-          className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full border border-[#c9b796] bg-[#ebe0c7] text-[#3c2f20] hover:bg-[#e1d2b1] text-[11.5px] font-semibold cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full border border-[#c9b796] bg-[#ebe0c7] text-[#3c2f20] hover:bg-[#e1d2b1] text-[11.5px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
           title="Exit Fullscreen (Esc or F11)"
         >
           <MinimizeIcon size={13} />

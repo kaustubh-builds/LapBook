@@ -1,16 +1,34 @@
-import { forwardRef } from 'react';
+import type { RefObject } from 'react';
 import type { FlipTransition } from '../hooks/useNotebook';
-import type { ActiveFormattingState, NotebookPage } from '../types/notebook';
+import type {
+  ActiveFormattingState,
+  NotebookPage,
+  SpreadSide,
+} from '../types/notebook';
 import { BookPage, type BookPageHandle } from './BookPage';
 
 interface PageFlipStageProps {
-  activePage: NotebookPage;
-  pageIndex: number;
+  /** Active single page shown in normal windowed view. */
+  singlePage: NotebookPage;
+  singlePageIndex: number;
+  /** Left/right pair shown side-by-side in Fullscreen Two-Page Hardcover Spread mode. */
+  leftSpreadPage: NotebookPage | null;
+  rightSpreadPage: NotebookPage | null;
+  leftPageIndex: number;
+  rightPageIndex: number;
   totalPages: number;
   isFullscreen: boolean;
   flipTransition: FlipTransition | null;
-  onUpdate: (patch: Partial<NotebookPage>, recordHistory?: boolean) => void;
-  onToggleBookmark: () => void;
+  singlePageRef: RefObject<BookPageHandle | null>;
+  leftPageRef: RefObject<BookPageHandle | null>;
+  rightPageRef: RefObject<BookPageHandle | null>;
+  onFocusSide: (side: SpreadSide) => void;
+  onUpdatePage: (
+    pageId: string,
+    patch: Partial<NotebookPage>,
+    recordHistory?: boolean
+  ) => void;
+  onToggleBookmark: (pageId: string) => void;
   onFormattingChange: (state: ActiveFormattingState) => void;
   onUndo: () => boolean;
   onRedo: () => boolean;
@@ -19,133 +37,207 @@ interface PageFlipStageProps {
 }
 
 /**
- * Hardware-accelerated 3D CSS page-turn stage.
+ * Hardware-accelerated 3D CSS page-turn stage supporting two authentic modes:
  *
- * Normal mode: renders the active parchment sheet beside the open stitched
- * leather sidebar with dynamic right-hand stacked-paper depth.
- *
- * Fullscreen / Focus Mode: frames the active notebook inside a **complete open
- * hardcover leather folio** — dark stitched leather cover peeking gently out
- * behind the pages, a subtle left stack of turned-back pages, and a realistic
- * curved center spine shadow — centered calmly over a deep desk vignette.
+ * 1. **Normal Mode:** Single warm parchment sheet beside the `MY BOOKS` leather
+ *    sidebar with layered paper thickness proportional to remaining pages.
+ * 2. **Fullscreen Mode:** Complete top-down **open two-page hardcover spread**:
+ *      - Crisp dark leather hardcover border peeking around all four edges
+ *      - Layered grey-cream stacked page edges on both left and right sides
+ *      - Soft curved center spine gutter shadow where pages N and N+1 meet
+ *      - Independently editable left and right ruled parchment sheets
+ *      - 3D spread peel animations pivoting cleanly along the center seam!
  */
-export const PageFlipStage = forwardRef<BookPageHandle, PageFlipStageProps>(
-  function PageFlipStage(
-    {
-      activePage,
-      pageIndex,
-      totalPages,
-      isFullscreen,
-      flipTransition,
-      onUpdate,
-      onToggleBookmark,
-      onFormattingChange,
-      onUndo,
-      onRedo,
-      onBack,
-      onNext,
-    },
-    ref
-  ) {
-    const pagesAfter = Math.max(0, totalPages - pageIndex - 1);
-    const pagesBefore = Math.max(0, pageIndex);
+export function PageFlipStage({
+  singlePage,
+  singlePageIndex,
+  leftSpreadPage,
+  rightSpreadPage,
+  leftPageIndex,
+  rightPageIndex,
+  totalPages,
+  isFullscreen,
+  flipTransition,
+  singlePageRef,
+  leftPageRef,
+  rightPageRef,
+  onFocusSide,
+  onUpdatePage,
+  onToggleBookmark,
+  onFormattingChange,
+  onUndo,
+  onRedo,
+  onBack,
+  onNext,
+}: PageFlipStageProps) {
+  if (isFullscreen && leftSpreadPage && rightSpreadPage) {
+    const pagesBefore = leftPageIndex;
+    const pagesAfter = Math.max(0, totalPages - rightPageIndex - 1);
 
-    // Subtle visual stack depth proportional to remaining sheets ahead/behind.
-    const stackClass =
-      pagesAfter >= 4
-        ? 'page-stack-thick'
-        : pagesAfter >= 2
-        ? 'page-stack-medium'
-        : 'page-stack-thin';
+    const leftDepthClass =
+      pagesBefore >= 4 ? 'edge-thick' : pagesBefore >= 2 ? 'edge-medium' : 'edge-thin';
+    const rightDepthClass =
+      pagesAfter >= 4 ? 'edge-thick' : pagesAfter >= 2 ? 'edge-medium' : 'edge-thin';
 
     return (
-      <main className="page-stage-wrapper" aria-label="Open notebook page">
-        <div className={isFullscreen ? 'focus-book-frame' : 'normal-book-frame'}>
-          {/* Decorative stitched leather backing visible in Fullscreen open-book spread */}
-          {isFullscreen && (
-            <div className="focus-leather-stitch" aria-hidden="true" />
-          )}
+      <main className="page-stage-wrapper" aria-label="Open two-page book spread">
+        <div className="spread-hardcover-frame">
+          {/* Subtle brass dashed stitching along the outer leather hardcover rim */}
+          <div className="spread-cover-stitch" aria-hidden="true" />
 
-          {/* Subtle turned-back left parchment edge suggesting the opposite half of the open book */}
-          {isFullscreen && (
-            <div
-              className="focus-left-spread-leaf"
-              data-has-prev={pagesBefore > 0 ? 'true' : 'false'}
-              onClick={pagesBefore > 0 ? onBack : undefined}
-              title={pagesBefore > 0 ? 'Click to turn back to previous page (Ctrl+←)' : undefined}
-              aria-hidden="true"
-            >
-              <div className="focus-left-spread-lines" />
-              <div className="focus-left-spread-depth" />
-              {pagesBefore > 0 && (
-                <span className="focus-left-page-tab">{pageIndex}</span>
-              )}
-            </div>
-          )}
+          {/* Left outer grey-cream stacked paper edges */}
+          <div className={`spread-edge-stack spread-edge-left ${leftDepthClass}`} aria-hidden="true" />
 
-          {/* Center binding valley shadow between left folio wing and active writing sheet */}
-          {isFullscreen && <div className="focus-spine-gutter" aria-hidden="true" />}
-
-          <div className="page-flip-perspective">
-            {/* Layered cream paper stack edge beneath the current sheet */}
-            <div className={`page-stack-back ${stackClass}`} aria-hidden="true" />
-
-            {/* Live interactive parchment sheet */}
-            <div className="page-sheet-slot">
+          {/* Open book interior containing two side-by-side editable sheets + spine gutter */}
+          <div className="spread-pages-stage">
+            {/* LEFT PAGE (N) */}
+            <div className="spread-half spread-half-left">
               <BookPage
-                ref={ref}
-                page={activePage}
-                pageIndex={pageIndex}
+                ref={leftPageRef}
+                page={leftSpreadPage}
+                pageIndex={leftPageIndex}
                 totalPages={totalPages}
-                onUpdate={onUpdate}
-                onToggleBookmark={onToggleBookmark}
+                spreadSide="left"
+                onFocusSide={() => onFocusSide('left')}
+                onUpdate={(patch, rec) => onUpdatePage(leftSpreadPage.id, patch, rec)}
+                onToggleBookmark={() => onToggleBookmark(leftSpreadPage.id)}
                 onFormattingChange={onFormattingChange}
                 onUndo={onUndo}
                 onRedo={onRedo}
                 onCornerPrev={onBack}
-                onCornerNext={onNext}
               />
-
-              {/* Dynamic spine shadow cast across the stationary page during a flip */}
-              {flipTransition && (
-                <div
-                  key={`shadow-${flipTransition.token}`}
-                  className="page-spine-shadow flip-shadow-anim"
-                  aria-hidden="true"
-                />
-              )}
             </div>
 
-            {/* Animated 3D turning leaf overlaid above the stationary page */}
-            {flipTransition && (
+            {/* RIGHT PAGE (N + 1) */}
+            <div className="spread-half spread-half-right">
+              <BookPage
+                ref={rightPageRef}
+                page={rightSpreadPage}
+                pageIndex={rightPageIndex}
+                totalPages={totalPages}
+                spreadSide="right"
+                onFocusSide={() => onFocusSide('right')}
+                onUpdate={(patch, rec) => onUpdatePage(rightSpreadPage.id, patch, rec)}
+                onToggleBookmark={() => onToggleBookmark(rightSpreadPage.id)}
+                onFormattingChange={onFormattingChange}
+                onUndo={onUndo}
+                onRedo={onRedo}
+                onCornerNext={onNext}
+              />
+            </div>
+
+            {/* Soft curved center spine valley shadow between pages N and N+1 */}
+            <div className="spread-spine-gutter" aria-hidden="true" />
+
+            {/* 3D Animated Turning Leaf over the center seam */}
+            {flipTransition && flipTransition.mode === 'spread' && (
               <div
-                key={`leaf-${flipTransition.token}`}
-                className={`page-turn-leaf ${
+                key={`spread-leaf-${flipTransition.token}`}
+                className={`spread-turn-leaf ${
                   flipTransition.direction === 'forward'
-                    ? 'flip-anim-forward'
-                    : 'flip-anim-backward'
+                    ? 'spread-turn-forward'
+                    : 'spread-turn-backward'
                 }`}
                 aria-hidden="true"
               >
-                {/* Front face displaying the page content */}
                 <div className="page-turn-face">
                   <BookPage
-                    page={flipTransition.leafPage}
-                    pageIndex={flipTransition.leafPage.pageNumber - 1}
+                    page={flipTransition.frontPage}
+                    pageIndex={flipTransition.frontPage.pageNumber - 1}
                     totalPages={totalPages}
+                    spreadSide={flipTransition.direction === 'forward' ? 'right' : 'left'}
                     readOnly
                   />
-                  {/* Corner curl sheen modulated through the turn arc */}
                   <div className="page-turn-sheen flip-sheen-anim" />
                 </div>
 
-                {/* Reverse parchment side seen briefly mid-turn */}
-                <div className="page-turn-face page-turn-back" />
+                <div className="page-turn-face page-turn-back">
+                  {flipTransition.backPage && (
+                    <BookPage
+                      page={flipTransition.backPage}
+                      pageIndex={flipTransition.backPage.pageNumber - 1}
+                      totalPages={totalPages}
+                      spreadSide={flipTransition.direction === 'forward' ? 'left' : 'right'}
+                      readOnly
+                    />
+                  )}
+                </div>
               </div>
             )}
           </div>
+
+          {/* Right outer grey-cream stacked paper edges */}
+          <div className={`spread-edge-stack spread-edge-right ${rightDepthClass}`} aria-hidden="true" />
         </div>
       </main>
     );
   }
-);
+
+  /* Normal windowed single-page view */
+  const pagesAfter = Math.max(0, totalPages - singlePageIndex - 1);
+  const stackClass =
+    pagesAfter >= 4
+      ? 'page-stack-thick'
+      : pagesAfter >= 2
+      ? 'page-stack-medium'
+      : 'page-stack-thin';
+
+  return (
+    <main className="page-stage-wrapper" aria-label="Open notebook page">
+      <div className="normal-book-frame">
+        <div className="page-flip-perspective">
+          <div className={`page-stack-back ${stackClass}`} aria-hidden="true" />
+
+          <div className="page-sheet-slot">
+            <BookPage
+              ref={singlePageRef}
+              page={singlePage}
+              pageIndex={singlePageIndex}
+              totalPages={totalPages}
+              spreadSide="single"
+              onUpdate={(patch, rec) => onUpdatePage(singlePage.id, patch, rec)}
+              onToggleBookmark={() => onToggleBookmark(singlePage.id)}
+              onFormattingChange={onFormattingChange}
+              onUndo={onUndo}
+              onRedo={onRedo}
+              onCornerPrev={onBack}
+              onCornerNext={onNext}
+            />
+
+            {flipTransition && flipTransition.mode === 'single' && (
+              <div
+                key={`shadow-${flipTransition.token}`}
+                className="page-spine-shadow flip-shadow-anim"
+                aria-hidden="true"
+              />
+            )}
+          </div>
+
+          {flipTransition && flipTransition.mode === 'single' && (
+            <div
+              key={`leaf-${flipTransition.token}`}
+              className={`page-turn-leaf ${
+                flipTransition.direction === 'forward'
+                  ? 'flip-anim-forward'
+                  : 'flip-anim-backward'
+              }`}
+              aria-hidden="true"
+            >
+              <div className="page-turn-face">
+                <BookPage
+                  page={flipTransition.frontPage}
+                  pageIndex={flipTransition.frontPage.pageNumber - 1}
+                  totalPages={totalPages}
+                  readOnly
+                />
+                <div className="page-turn-sheen flip-sheen-anim" />
+              </div>
+
+              <div className="page-turn-face page-turn-back" />
+            </div>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
