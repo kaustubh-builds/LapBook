@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { APP_CONFIG } from '../config/appConfig';
 import { formatDateStamp } from '../constants/notebookConfig';
 import { storageService } from '../services/storageService';
 import type {
@@ -163,7 +164,9 @@ export function SaveInfoPopover({
                   <p className="m-0 mt-2 text-[11px] text-[#6d5b44] leading-snug">
                     Running in browser preview mode. In the packaged Tauri desktop
                     app, each book saves straight to{' '}
-                    <code>Documents/OldBookNotes/books/{'{bookId}'}.json</code>.
+                    <code>
+                      Documents/{APP_CONFIG.identity.storageFolder}/{APP_CONFIG.identity.booksSubdir}/{'{bookId}'}.json
+                    </code>.
                   </p>
                 )}
               </div>
@@ -262,7 +265,7 @@ export function SaveInfoPopover({
             <>
               <div className="flex items-center justify-between gap-2">
                 <p className="m-0 text-[11.5px] text-[#5e5140]">
-                  Rolling daily snapshots keep up to 30 days safely.
+                  Rolling daily snapshots keep up to {APP_CONFIG.timing.maxBackupSnapshots} days safely.
                 </p>
                 <button
                   type="button"

@@ -4,6 +4,7 @@ import {
   FONT_OPTIONS,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  FONT_SIZE_STEP,
   INK_OPTIONS,
 } from '../constants/notebookConfig';
 import type {
@@ -44,6 +45,11 @@ interface ToolbarProps {
   canUndo: boolean;
   canRedo: boolean;
   savePopoverOpen: boolean;
+  /** Disables Next when already on a blank final page. */
+  canGoNext: boolean;
+  /** Optional error detail surfaced on save failure tooltip. */
+  saveErrorDetail?: string | null;
+  onRetrySave?: () => void;
   onToggleSidebar: () => void;
   onSelectInk: (inkId: InkId) => void;
   onSelectFont: (fontId: FontId) => void;
@@ -84,7 +90,10 @@ export function Toolbar({
   formatting,
   canUndo,
   canRedo,
+  canGoNext,
+  saveErrorDetail,
   savePopoverOpen,
+  onRetrySave,
   onToggleSidebar,
   onSelectInk,
   onSelectFont,
@@ -208,7 +217,7 @@ export function Toolbar({
             type="button"
             className="w-7 h-full inline-flex items-center justify-center text-[#4a3b2a] hover:bg-[#e9dec6] disabled:opacity-35 cursor-pointer bg-transparent border-0 text-[15px] font-semibold"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onStepFontSize(-2)}
+            onClick={() => onStepFontSize(-FONT_SIZE_STEP)}
             disabled={activePage.fontSize <= FONT_SIZE_MIN}
             title="Decrease handwriting size"
             aria-label="Decrease font size"
@@ -225,7 +234,7 @@ export function Toolbar({
             type="button"
             className="w-7 h-full inline-flex items-center justify-center text-[#4a3b2a] hover:bg-[#e9dec6] disabled:opacity-35 cursor-pointer bg-transparent border-0 text-[15px] font-semibold"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onStepFontSize(2)}
+            onClick={() => onStepFontSize(FONT_SIZE_STEP)}
             disabled={activePage.fontSize >= FONT_SIZE_MAX}
             title="Increase handwriting size"
             aria-label="Increase font size"
@@ -317,7 +326,7 @@ export function Toolbar({
             className="toolbar-icon-btn text-[12px] font-medium gap-0.5 px-1.5"
             onClick={onBack}
             disabled={!canGoBack}
-            title="Previous page (Ctrl+Left)"
+            title="Previous page (Ctrl+PageUp)"
             aria-label="Previous page"
           >
             <ChevronLeftIcon size={13} />
@@ -335,10 +344,13 @@ export function Toolbar({
             type="button"
             className="toolbar-icon-btn text-[12px] font-medium gap-0.5 px-1.5"
             onClick={onNext}
+            disabled={!canGoNext}
             title={
-              pageIndex >= totalPages - 1
-                ? 'Next page — auto-creates a fresh blank page (Ctrl+→)'
-                : 'Next page (Ctrl+→)'
+              !canGoNext
+                ? 'Last page is already blank'
+                : pageIndex >= totalPages - 1
+                ? 'Next page — auto-creates a fresh blank page (Ctrl+PageDown)'
+                : 'Next page (Ctrl+PageDown)'
             }
             aria-label="Next page"
           >
@@ -446,12 +458,20 @@ export function Toolbar({
           className="save-pill"
           data-status={saveStatus}
           aria-expanded={savePopoverOpen}
-          onClick={onToggleSavePopover}
-          title="View local folder, daily backups, exports, and trash bin"
+          onClick={saveStatus === 'error' && onRetrySave ? onRetrySave : onToggleSavePopover}
+          title={
+            saveStatus === 'error'
+              ? `Save failed: ${saveErrorDetail ?? 'Unknown error'}. Click to retry.`
+              : 'View local folder, daily backups, exports, and trash bin'
+          }
         >
           <ShieldCheckIcon size={13} />
           <span className="hidden md:inline">
-            {saveStatus === 'saving' ? 'Saving…' : lastSavedText}
+            {saveStatus === 'saving'
+              ? 'Saving…'
+              : saveStatus === 'error'
+              ? 'Save failed — retry'
+              : lastSavedText}
           </span>
         </button>
       </div>

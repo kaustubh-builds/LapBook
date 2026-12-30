@@ -1,74 +1,63 @@
+import { APP_CONFIG } from '../config/appConfig';
 import {
   DEFAULT_SETTINGS,
   MAX_BACKUP_SNAPSHOTS,
-  STORAGE_ROOT_FOLDER,
-  createBlankPage,
-  createBookId,
   formatDateStamp,
   toLocalDateKey,
 } from '../constants/notebookConfig';
+import {
+  IDB_STORES,
+  LS_KEYS,
+  type FileSystemPort,
+  createTauriFsPort,
+  idbClear,
+  idbDelete,
+  idbGetAll,
+  idbGetKey,
+  idbPut,
+  lsRead,
+  lsWrite,
+  openIndexedDb,
+  readLegacyIndexedDbPages,
+  tauriPaths,
+} from '../storage/adapters';
+import {
+  bookIdFromFileName,
+  createRecoveryNotice,
+  findBookInBackups,
+  isValidRawBook,
+  migrateLegacyPagesToBook,
+  needsBookMigration,
+  normalizeBook,
+  safeId,
+} from '../storage/migration';
 import type {
   BackupSnapshot,
+  BookLoadResult,
   NotebookBook,
   NotebookPage,
   NotebookSettings,
+  RecoveryNotice,
   StorageInfo,
   StorageMode,
 } from '../types/notebook';
 import { escapeHtml, htmlToMarkdown, sanitizePageHtml } from '../utils/sanitize';
 
 /**
- * ============================================================================
- * Safe 100% Local Multi-Book Storage Service for LapBook
- * ============================================================================
- * Storage priority:
- *  1. **Tauri v2 Desktop Filesystem** (`Documents/OldBookNotes/`):
- *       - `books/{bookId}.json`        (one self-contained file per Book/Notebook)
- *       - `backups/backup-{date}.json` (rolling daily library snapshots)
- *       - `trash/{bookId}.json`        (soft-deleted books for recovery)
- *       - `settings.json`              (UI prefs & initialization marker)
- *     Every write is **atomic**: content is flushed to a `.tmp` sibling first
- *     and renamed over the target file so power loss cannot corrupt a book.
+ * Unified 100% offline local storage service.
  *
- *  2. **Browser IndexedDB Fallback** (`lapbook_notebook_db`, v2):
- *     Provides durable offline storage with automatic v1 -> v2 migration of
- *     any legacy single-notebook pages into a book called "My First Notebook".
- *
- *  3. **localStorage Fallback** (only if IndexedDB is blocked).
- * ============================================================================
+ * Safety guarantees:
+ *  1. Atomic `.tmp` -> `rename` writes in Tauri FS mode.
+ *  2. Serialized write queue preventing out-of-order overwrites.
+ *  3. `schemaVersion` on every persisted book, backup, and settings file.
+ *  4. Automatic pre-migration backups before upgrading legacy v1/v2 data.
+ *  5. Corrupted book preservation (`corrupted/`) and automatic recovery from
+ *     the newest valid backup snapshot.
+ *  6. Write errors ALWAYS propagate so the UI never reports false "saved".
  */
-
-const BOOKS_DIR = `${STORAGE_ROOT_FOLDER}/books`;
-const LEGACY_PAGES_DIR = `${STORAGE_ROOT_FOLDER}/pages`;
-const BACKUPS_DIR = `${STORAGE_ROOT_FOLDER}/backups`;
-const TRASH_DIR = `${STORAGE_ROOT_FOLDER}/trash`;
-const SETTINGS_PATH = `${STORAGE_ROOT_FOLDER}/settings.json`;
-
-/**
- * IndexedDB database configuration.
- * Using a dedicated v2 database (`lapbook_library_db`) avoids `onblocked`
- * upgrade deadlocks whenever another browser tab still holds the legacy
- * `lapbook_notebook_db` (v1) connection open. Legacy pages are read cleanly
- * in read-only mode (no version arg) and migrated once into a Book.
- */
-const IDB_NAME = 'lapbook_library_db';
-const IDB_LEGACY_NAME = 'lapbook_notebook_db';
-const IDB_VERSION = 1;
-const STORE_BOOKS = 'books';
-const STORE_LEGACY_PAGES = 'pages';
-const STORE_TRASH = 'trash';
-const STORE_BACKUPS = 'backups';
-const STORE_META = 'meta';
-
-/** localStorage tertiary fallback keys. */
-const LS_BOOKS_KEY = 'lapbook_books_v2';
-const LS_LEGACY_PAGES_KEY = 'lapbook_pages_v1';
-const LS_TRASH_KEY = 'lapbook_trash_books_v2';
-const LS_BACKUPS_KEY = 'lapbook_backups_v2';
-const LS_SETTINGS_KEY = 'lapbook_settings_v2';
-const LS_INIT_KEY = 'lapbook_initialized_v2';
 
 interface StoredMeta {
+  schemaVersion?: number;
   settings: NotebookSettings;
   initialized: boolean;
 }
@@ -78,12 +67,6 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-/** Strips any unexpected path characters so IDs are 100% filesystem-safe. */
-function safeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_-]/g, '');
-}
-
-/** Builds a clean filename slug from a book or page title. */
 function slugifyTitle(title: string, fallback: string): string {
   const slug = title
     .toLowerCase()
@@ -93,379 +76,56 @@ function slugifyTitle(title: string, fallback: string): string {
   return slug || fallback;
 }
 
-/** Normalizes a page object loaded from disk or browser storage. */
-function normalizePage(raw: Partial<NotebookPage>, pageNumber: number): NotebookPage {
-  const now = new Date().toISOString();
-  const ink = raw.inkColor ?? 'blue';
-  return {
-    id: safeId(raw.id || `pg-${pageNumber}`),
-    pageNumber,
-    heading:
-      typeof raw.heading === 'string' && raw.heading.trim().length > 0
-        ? raw.heading
-        : `page-${pageNumber}`,
-    bodyHtmlOrBlocks:
-      typeof raw.bodyHtmlOrBlocks === 'string' ? sanitizePageHtml(raw.bodyHtmlOrBlocks) : '',
-    font: raw.font ?? 'caveat',
-    fontSize: typeof raw.fontSize === 'number' ? raw.fontSize : 24,
-    inkColor: ink,
-    headingInk: raw.headingInk ?? 'blue',
-    bookmarked: Boolean(raw.bookmarked),
-    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
-    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
-  };
+function buildTimestampKey(now: Date = new Date()): string {
+  const dateKey = toLocalDateKey(now);
+  const timeKey = `${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+  return `${dateKey}-${timeKey}`;
 }
-
-/** Ensures a loaded book always has valid ordered pages and consistent spread indices. */
-function normalizeBook(raw: Partial<NotebookBook>, fallbackIdx: number): NotebookBook {
-  const now = new Date().toISOString();
-  const rawPages = Array.isArray(raw.pages) ? raw.pages : [];
-  const pages =
-    rawPages.length > 0
-      ? rawPages
-          .map((p, idx) => normalizePage(p, idx + 1))
-          .sort((a, b) => a.pageNumber - b.pageNumber)
-          .map((p, idx) => ({ ...p, pageNumber: idx + 1 }))
-      : [createBlankPage(1), createBlankPage(2)];
-
-  const maxIdx = Math.max(0, pages.length - 1);
-  const rawPageIdx =
-    typeof raw.currentPageIndex === 'number'
-      ? raw.currentPageIndex
-      : typeof raw.currentSpreadIndex === 'number'
-      ? raw.currentSpreadIndex * 2
-      : 0;
-  const currentPageIndex = Math.max(0, Math.min(maxIdx, rawPageIdx));
-
-  return {
-    id: safeId(raw.id || `bk-${fallbackIdx}`),
-    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : `Notebook ${fallbackIdx}`,
-    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
-    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
-    currentPageIndex,
-    currentSpreadIndex: Math.floor(currentPageIndex / 2),
-    pages,
-    ...(raw.deletedAt ? { deletedAt: raw.deletedAt } : {}),
-  };
-}
-
-/* ============================================================================
- * Tauri v2 Local Filesystem Backend (`Documents/OldBookNotes/`)
- * ========================================================================== */
-
-async function getTauriFs() {
-  return import('@tauri-apps/plugin-fs');
-}
-
-async function ensureTauriDirectories(): Promise<void> {
-  const { BaseDirectory, mkdir } = await getTauriFs();
-  const opts = { baseDir: BaseDirectory.Document, recursive: true };
-  await mkdir(STORAGE_ROOT_FOLDER, opts);
-  await mkdir(BOOKS_DIR, opts);
-  await mkdir(BACKUPS_DIR, opts);
-  await mkdir(TRASH_DIR, opts);
-}
-
-/**
- * Atomic write helper for Tauri filesystem storage.
- * Writes serialized content to `<targetPath>.tmp`, then renames it into place.
- */
-async function atomicWriteTextFile(targetPath: string, content: string): Promise<void> {
-  const { BaseDirectory, writeTextFile, rename, remove, exists } = await getTauriFs();
-  const tempPath = `${targetPath}.tmp`;
-  const docOpt = { baseDir: BaseDirectory.Document };
-
-  try {
-    await writeTextFile(tempPath, content, docOpt);
-    await rename(tempPath, targetPath, {
-      oldPathBaseDir: BaseDirectory.Document,
-      newPathBaseDir: BaseDirectory.Document,
-    });
-  } catch (err) {
-    try {
-      if (await exists(tempPath, docOpt)) {
-        await remove(tempPath, docOpt);
-      }
-    } catch {
-      // Ignore cleanup error and rethrow original failure.
-    }
-    throw err;
-  }
-}
-
-async function tauriReadJsonDir<T>(
-  dirPath: string,
-  filterFn: (name: string) => boolean
-): Promise<T[]> {
-  const { BaseDirectory, readDir, readTextFile, exists } = await getTauriFs();
-  if (!(await exists(dirPath, { baseDir: BaseDirectory.Document }))) {
-    return [];
-  }
-
-  const entries = await readDir(dirPath, { baseDir: BaseDirectory.Document });
-  const results: T[] = [];
-
-  for (const entry of entries) {
-    if (!entry.name || !filterFn(entry.name)) continue;
-    try {
-      const text = await readTextFile(`${dirPath}/${entry.name}`, {
-        baseDir: BaseDirectory.Document,
-      });
-      results.push(JSON.parse(text) as T);
-    } catch (err) {
-      console.warn(`[LapBook] Skipping unreadable file ${dirPath}/${entry.name}:`, err);
-    }
-  }
-
-  return results;
-}
-
-/* ============================================================================
- * Browser IndexedDB Fallback Backend (v2 with automatic v1 migration)
- * ========================================================================== */
-
-let idbPromise: Promise<IDBDatabase> | null = null;
-let idbUnavailable = false;
-
-function openIndexedDb(): Promise<IDBDatabase> {
-  if (idbUnavailable || typeof indexedDB === 'undefined') {
-    return Promise.reject(new Error('IndexedDB is unavailable'));
-  }
-
-  if (!idbPromise) {
-    idbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      let settled = false;
-      const fail = (err: unknown) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeoutId);
-        idbUnavailable = true;
-        idbPromise = null;
-        reject(err instanceof Error ? err : new Error('Failed to open IndexedDB'));
-      };
-
-      // Safety guard ensures the splash screen can never hang indefinitely.
-      const timeoutId = window.setTimeout(() => {
-        fail(new Error('IndexedDB open timed out'));
-      }, 2000);
-
-      const request = indexedDB.open(IDB_NAME, IDB_VERSION);
-
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(STORE_BOOKS)) {
-          db.createObjectStore(STORE_BOOKS, { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains(STORE_TRASH)) {
-          db.createObjectStore(STORE_TRASH, { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains(STORE_BACKUPS)) {
-          db.createObjectStore(STORE_BACKUPS, { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains(STORE_META)) {
-          db.createObjectStore(STORE_META);
-        }
-      };
-
-      request.onblocked = () => {
-        fail(new Error('IndexedDB open blocked by another tab'));
-      };
-
-      request.onsuccess = () => {
-        if (settled) {
-          request.result.close();
-          return;
-        }
-        settled = true;
-        window.clearTimeout(timeoutId);
-        const db = request.result;
-        // Close cleanly if a newer version of LapBook ever upgrades this DB in another tab.
-        db.onversionchange = () => {
-          db.close();
-          idbPromise = null;
-        };
-        resolve(db);
-      };
-
-      request.onerror = () => {
-        fail(request.error ?? new Error('Failed to open IndexedDB'));
-      };
-    });
-  }
-
-  return idbPromise;
-}
-
-/**
- * Reads any pages from the legacy `lapbook_notebook_db` database WITHOUT
- * requesting a version upgrade so open v1 tabs never block migration.
- */
-async function readLegacyIndexedDbPages(): Promise<NotebookPage[]> {
-  if (typeof indexedDB === 'undefined') return [];
-
-  return new Promise<NotebookPage[]>((resolve) => {
-    let settled = false;
-    const done = (pages: NotebookPage[]) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      resolve(pages);
-    };
-
-    const timer = window.setTimeout(() => done([]), 1200);
-
-    try {
-      // Check `indexedDB.databases()` first when available so we don't create an empty legacy DB.
-      const openLegacy = () => {
-        const req = indexedDB.open(IDB_LEGACY_NAME);
-        req.onerror = () => done([]);
-        req.onblocked = () => done([]);
-        req.onsuccess = () => {
-          const legacyDb = req.result;
-          if (!legacyDb.objectStoreNames.contains(STORE_LEGACY_PAGES)) {
-            legacyDb.close();
-            done([]);
-            return;
-          }
-          try {
-            const tx = legacyDb.transaction(STORE_LEGACY_PAGES, 'readonly');
-            const getReq = tx.objectStore(STORE_LEGACY_PAGES).getAll();
-            getReq.onsuccess = () => {
-              const rows = Array.isArray(getReq.result) ? (getReq.result as NotebookPage[]) : [];
-              legacyDb.close();
-              done(rows);
-            };
-            getReq.onerror = () => {
-              legacyDb.close();
-              done([]);
-            };
-          } catch {
-            legacyDb.close();
-            done([]);
-          }
-        };
-      };
-
-      if (typeof indexedDB.databases === 'function') {
-        void indexedDB
-          .databases()
-          .then((list) => {
-            if (list.some((info) => info.name === IDB_LEGACY_NAME)) {
-              openLegacy();
-            } else {
-              done([]);
-            }
-          })
-          .catch(() => done([]));
-      } else {
-        openLegacy();
-      }
-    } catch {
-      done([]);
-    }
-  });
-}
-
-function idbGetAll<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
-  return new Promise((resolve, reject) => {
-    if (!db.objectStoreNames.contains(storeName)) {
-      resolve([]);
-      return;
-    }
-    const tx = db.transaction(storeName, 'readonly');
-    const req = tx.objectStore(storeName).getAll();
-    req.onsuccess = () => resolve(req.result as T[]);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-function idbPut<T>(db: IDBDatabase, storeName: string, value: T, key?: IDBValidKey): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    if (key !== undefined) store.put(value, key);
-    else store.put(value);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-function idbDelete(db: IDBDatabase, storeName: string, key: IDBValidKey): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (!db.objectStoreNames.contains(storeName)) {
-      resolve();
-      return;
-    }
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-function idbClear(db: IDBDatabase, storeName: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (!db.objectStoreNames.contains(storeName)) {
-      resolve();
-      return;
-    }
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-function idbGetKey<T>(db: IDBDatabase, storeName: string, key: IDBValidKey): Promise<T | undefined> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readonly');
-    const req = tx.objectStore(storeName).get(key);
-    req.onsuccess = () => resolve(req.result as T | undefined);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-/* ============================================================================
- * localStorage Tertiary Fallback Helpers
- * ========================================================================== */
-
-function lsRead<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function lsWrite(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (err) {
-    console.warn(`[LapBook] localStorage write failed for ${key}:`, err);
-  }
-}
-
-/* ============================================================================
- * Unified Multi-Book Storage Service API
- * ========================================================================== */
 
 export class StorageService {
   private mode: StorageMode = isTauriRuntime() ? 'tauri-fs' : 'indexeddb';
   private initialized = false;
+  private fsPort: FileSystemPort;
+  /** Per-target promise chain serializing concurrent atomic writes. */
+  private writeChains = new Map<string, Promise<void>>();
+
+  constructor(customFsPort?: FileSystemPort) {
+    this.fsPort = customFsPort ?? createTauriFsPort();
+    if (customFsPort) {
+      this.mode = 'tauri-fs';
+    }
+  }
+
+  private enqueueWrite(key: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.writeChains.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(task);
+    this.writeChains.set(key, next);
+    void next
+      .finally(() => {
+        if (this.writeChains.get(key) === next) {
+          this.writeChains.delete(key);
+        }
+      })
+      .catch(() => undefined);
+    return next;
+  }
 
   async init(): Promise<StorageMode> {
     if (this.initialized) return this.mode;
 
-    if (isTauriRuntime()) {
+    if (this.mode === 'tauri-fs' || isTauriRuntime()) {
       try {
-        await ensureTauriDirectories();
+        await this.fsPort.ensureDirs();
         this.mode = 'tauri-fs';
         this.initialized = true;
         return this.mode;
       } catch (err) {
-        console.warn('[LapBook] Tauri FS init failed, falling back to browser storage:', err);
+        console.warn(
+          `[${APP_CONFIG.identity.appName}] Tauri FS init failed, falling back to browser storage:`,
+          err
+        );
       }
     }
 
@@ -485,25 +145,31 @@ export class StorageService {
   }
 
   getLocationLabel(): string {
-    if (this.mode === 'tauri-fs') return `Documents/${STORAGE_ROOT_FOLDER}/books/`;
-    if (this.mode === 'indexeddb') return `Browser IndexedDB (${IDB_NAME})`;
+    const { storageFolder, booksSubdir, idbName } = APP_CONFIG.identity;
+    if (this.mode === 'tauri-fs') return `Documents/${storageFolder}/${booksSubdir}/`;
+    if (this.mode === 'indexeddb') return `Browser IndexedDB (${idbName})`;
     return 'Browser localStorage (Fallback)';
   }
 
-  /** Loads UI settings plus whether starter books have already been seeded. */
   async loadMeta(): Promise<StoredMeta> {
     await this.init();
 
     if (this.mode === 'tauri-fs') {
-      const { BaseDirectory, exists, readTextFile } = await getTauriFs();
-      if (!(await exists(SETTINGS_PATH, { baseDir: BaseDirectory.Document }))) {
-        return { settings: { ...DEFAULT_SETTINGS }, initialized: false };
+      const raw = await this.fsPort.readText(tauriPaths.settingsPath);
+      if (!raw) {
+        return {
+          schemaVersion: APP_CONFIG.schemaVersion,
+          settings: { ...DEFAULT_SETTINGS },
+          initialized: false,
+        };
       }
       try {
-        const parsed = JSON.parse(
-          await readTextFile(SETTINGS_PATH, { baseDir: BaseDirectory.Document })
-        ) as Partial<StoredMeta & NotebookSettings & { activePageId?: string }>;
+        const parsed = JSON.parse(raw) as Partial<StoredMeta & NotebookSettings>;
         return {
+          schemaVersion:
+            typeof parsed.schemaVersion === 'number'
+              ? parsed.schemaVersion
+              : APP_CONFIG.schemaVersion,
           settings: {
             ...DEFAULT_SETTINGS,
             ...(parsed.settings ?? {}),
@@ -512,159 +178,324 @@ export class StorageService {
           initialized: Boolean(parsed.initialized),
         };
       } catch {
-        return { settings: { ...DEFAULT_SETTINGS }, initialized: false };
+        return {
+          schemaVersion: APP_CONFIG.schemaVersion,
+          settings: { ...DEFAULT_SETTINGS },
+          initialized: false,
+        };
       }
     }
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      const settings = await idbGetKey<Partial<NotebookSettings>>(db, STORE_META, 'settings');
-      const initialized = await idbGetKey<boolean>(db, STORE_META, 'books_initialized');
+      const settings = await idbGetKey<Partial<NotebookSettings>>(
+        db,
+        IDB_STORES.meta,
+        'settings'
+      );
+      const initialized = await idbGetKey<boolean>(db, IDB_STORES.meta, 'books_initialized');
       return {
+        schemaVersion: APP_CONFIG.schemaVersion,
         settings: { ...DEFAULT_SETTINGS, ...(settings ?? {}) },
         initialized: Boolean(initialized),
       };
     }
 
     return {
-      settings: { ...DEFAULT_SETTINGS, ...lsRead<Partial<NotebookSettings>>(LS_SETTINGS_KEY, {}) },
-      initialized: lsRead<boolean>(LS_INIT_KEY, false),
+      schemaVersion: APP_CONFIG.schemaVersion,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...lsRead<Partial<NotebookSettings>>(LS_KEYS.settings, {}),
+      },
+      initialized: lsRead<boolean>(LS_KEYS.initialized, false),
     };
   }
 
   async saveMeta(settings: NotebookSettings, initialized = true): Promise<void> {
     await this.init();
 
-    if (this.mode === 'tauri-fs') {
-      const payload: StoredMeta = { settings, initialized };
-      await atomicWriteTextFile(SETTINGS_PATH, JSON.stringify(payload, null, 2));
-      return;
-    }
+    return this.enqueueWrite('__meta__', async () => {
+      if (this.mode === 'tauri-fs') {
+        const payload: StoredMeta = {
+          schemaVersion: APP_CONFIG.schemaVersion,
+          settings,
+          initialized,
+        };
+        await this.fsPort.atomicWriteText(
+          tauriPaths.settingsPath,
+          JSON.stringify(payload, null, 2)
+        );
+        return;
+      }
 
-    if (this.mode === 'indexeddb') {
-      const db = await openIndexedDb();
-      await idbPut(db, STORE_META, settings, 'settings');
-      await idbPut(db, STORE_META, initialized, 'books_initialized');
-      return;
-    }
+      if (this.mode === 'indexeddb') {
+        const db = await openIndexedDb();
+        await idbPut(db, IDB_STORES.meta, settings, 'settings');
+        await idbPut(db, IDB_STORES.meta, initialized, 'books_initialized');
+        return;
+      }
 
-    lsWrite(LS_SETTINGS_KEY, settings);
-    lsWrite(LS_INIT_KEY, initialized);
+      lsWrite(LS_KEYS.settings, settings);
+      lsWrite(LS_KEYS.initialized, initialized);
+    });
   }
 
   /**
-   * Loads all active books ordered by creation time.
-   * Automatically migrates any legacy single-notebook `pages/` into a new
-   * `"My First Notebook"` book file if `books/` is empty.
+   * Loads books with full schema validation, pre-migration backup, and
+   * automatic corruption recovery from the newest valid backup snapshot.
    */
-  async loadBooks(): Promise<NotebookBook[]> {
+  async loadBooksWithReport(): Promise<BookLoadResult> {
     await this.init();
-    let rawBooks: NotebookBook[] = [];
+    const recoveryNotices: RecoveryNotice[] = [];
+    let migratedCount = 0;
+    let preMigrationBackupCreated = false;
+    const books: NotebookBook[] = [];
 
     if (this.mode === 'tauri-fs') {
-      rawBooks = await tauriReadJsonDir<NotebookBook>(
-        BOOKS_DIR,
+      const entries = await this.fsPort.readJsonDir(
+        tauriPaths.booksDir,
         (name) => name.endsWith('.json') && !name.endsWith('.tmp')
       );
 
-      // One-time migration from legacy `pages/page-*.json`.
-      if (rawBooks.length === 0) {
-        const legacyPages = await tauriReadJsonDir<NotebookPage>(
-          LEGACY_PAGES_DIR,
+      const needsMigrationRaw: Array<{ fileName: string; raw: unknown }> = [];
+      const corruptedEntries: Array<{ fileName: string; text: string; reason: string }> = [];
+
+      for (const entry of entries) {
+        try {
+          const parsed: unknown = JSON.parse(entry.text);
+          if (!isValidRawBook(parsed)) {
+            corruptedEntries.push({
+              fileName: entry.fileName,
+              text: entry.text,
+              reason: 'Invalid book schema or missing pages array',
+            });
+            continue;
+          }
+          if (needsBookMigration(parsed)) {
+            needsMigrationRaw.push({ fileName: entry.fileName, raw: parsed });
+          }
+          books.push(normalizeBook(parsed, books.length + 1));
+        } catch {
+          corruptedEntries.push({
+            fileName: entry.fileName,
+            text: entry.text,
+            reason: 'Corrupted or unreadable JSON',
+          });
+        }
+      }
+
+      // Recover corrupted books from the newest valid backup after preserving raw bytes.
+      if (corruptedEntries.length > 0) {
+        const backups = await this.loadBackups();
+        const stamp = buildTimestampKey();
+
+        for (const bad of corruptedEntries) {
+          const badId = bookIdFromFileName(bad.fileName) || 'unknown';
+          const quarantinePath = `${tauriPaths.corruptedDir}/${safeId(bad.fileName.replace(/\.json$/i, ''))}.${stamp}.bak`;
+          try {
+            await this.fsPort.atomicWriteText(quarantinePath, bad.text);
+          } catch (err) {
+            console.warn(`[${APP_CONFIG.identity.appName}] Could not quarantine corrupt file:`, err);
+          }
+
+          const recovered = findBookInBackups(badId, backups);
+          if (recovered) {
+            await this.saveBook(recovered.book);
+            books.push(recovered.book);
+            recoveryNotices.push(
+              createRecoveryNotice(bad.fileName, recovered.book.id, bad.reason, recovered.backup.label)
+            );
+          } else {
+            recoveryNotices.push(createRecoveryNotice(bad.fileName, badId, bad.reason));
+          }
+        }
+      }
+
+      // Pre-migration backup before upgrading v2 books -> current schemaVersion.
+      if (needsMigrationRaw.length > 0) {
+        try {
+          await this.writePreMigrationBackup(
+            'v2-books',
+            needsMigrationRaw.map((item) => item.raw)
+          );
+          preMigrationBackupCreated = true;
+        } catch (err) {
+          console.warn(`[${APP_CONFIG.identity.appName}] Pre-migration backup failed:`, err);
+        }
+        // Only write migrated books if backup succeeded so originals are never overwritten unbacked-up.
+        if (preMigrationBackupCreated) {
+          for (const book of books) {
+            const wasLegacy = needsMigrationRaw.some(
+              (item) =>
+                typeof item.raw === 'object' &&
+                item.raw !== null &&
+                'id' in item.raw &&
+                safeId(String((item.raw as { id: unknown }).id)) === book.id
+            );
+            if (wasLegacy) {
+              await this.saveBook(book);
+              migratedCount += 1;
+            }
+          }
+        }
+      }
+
+      // One-time migration from legacy v1 `pages/page-*.json`.
+      if (books.length === 0) {
+        const legacyEntries = await this.fsPort.readJsonDir(
+          tauriPaths.legacyPagesDir,
           (name) => name.startsWith('page-') && name.endsWith('.json')
         );
+        const legacyPages: NotebookPage[] = [];
+        for (const entry of legacyEntries) {
+          try {
+            legacyPages.push(JSON.parse(entry.text) as NotebookPage);
+          } catch {
+            // Skip unreadable legacy page file while keeping original file intact.
+          }
+        }
         if (legacyPages.length > 0) {
-          const migrated = this.wrapLegacyPagesIntoBook(legacyPages);
+          try {
+            await this.writePreMigrationBackup('v1-pages', legacyPages);
+            preMigrationBackupCreated = true;
+          } catch (err) {
+            console.warn(`[${APP_CONFIG.identity.appName}] Legacy pre-migration backup failed:`, err);
+          }
+          const migrated = migrateLegacyPagesToBook(legacyPages);
           await this.saveBook(migrated);
-          rawBooks = [migrated];
+          books.push(migrated);
+          migratedCount += 1;
         }
       }
     } else if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      rawBooks = await idbGetAll<NotebookBook>(db, STORE_BOOKS);
+      const rawBooks = await idbGetAll<unknown>(db, IDB_STORES.books);
+      const legacyRaw = rawBooks.filter((b) => isValidRawBook(b) && needsBookMigration(b));
 
-      // One-time non-blocking migration from legacy `lapbook_notebook_db` v1 `pages` store.
-      if (rawBooks.length === 0) {
-        const legacyPages = await readLegacyIndexedDbPages();
+      if (legacyRaw.length > 0) {
+        await this.writePreMigrationBackup('v2-books', legacyRaw);
+        preMigrationBackupCreated = true;
+      }
+
+      for (const raw of rawBooks) {
+        if (isValidRawBook(raw)) {
+          const normalized = normalizeBook(raw, books.length + 1);
+          books.push(normalized);
+          if (needsBookMigration(raw)) {
+            await idbPut(db, IDB_STORES.books, normalized);
+            migratedCount += 1;
+          }
+        }
+      }
+
+      if (books.length === 0) {
+        const legacyPages = await readLegacyIndexedDbPages<NotebookPage>();
         if (legacyPages.length > 0) {
-          const migrated = this.wrapLegacyPagesIntoBook(legacyPages);
-          await idbPut(db, STORE_BOOKS, migrated);
-          rawBooks = [migrated];
+          await this.writePreMigrationBackup('v1-pages', legacyPages);
+          preMigrationBackupCreated = true;
+          const migrated = migrateLegacyPagesToBook(legacyPages);
+          await idbPut(db, IDB_STORES.books, migrated);
+          books.push(migrated);
+          migratedCount += 1;
         }
       }
     } else {
-      rawBooks = lsRead<NotebookBook[]>(LS_BOOKS_KEY, []);
-      if (rawBooks.length === 0) {
-        const legacyPages = lsRead<NotebookPage[]>(LS_LEGACY_PAGES_KEY, []);
+      const rawBooks = lsRead<unknown[]>(LS_KEYS.books, []);
+      const valid = rawBooks.filter(isValidRawBook);
+      const needsMig = valid.filter(needsBookMigration);
+
+      if (needsMig.length > 0) {
+        await this.writePreMigrationBackup('v2-books', needsMig);
+        preMigrationBackupCreated = true;
+      }
+
+      for (const raw of valid) {
+        books.push(normalizeBook(raw, books.length + 1));
+      }
+      if (needsMig.length > 0) {
+        lsWrite(LS_KEYS.books, books);
+        migratedCount = needsMig.length;
+      }
+
+      if (books.length === 0) {
+        const legacyPages = lsRead<NotebookPage[]>(LS_KEYS.legacyPages, []);
         if (legacyPages.length > 0) {
-          const migrated = this.wrapLegacyPagesIntoBook(legacyPages);
-          lsWrite(LS_BOOKS_KEY, [migrated]);
-          rawBooks = [migrated];
+          await this.writePreMigrationBackup('v1-pages', legacyPages);
+          preMigrationBackupCreated = true;
+          const migrated = migrateLegacyPagesToBook(legacyPages);
+          lsWrite(LS_KEYS.books, [migrated]);
+          books.push(migrated);
+          migratedCount = 1;
         }
       }
     }
 
-    return rawBooks
-      .map((book, idx) => normalizeBook(book, idx + 1))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    books.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return { books, migratedCount, preMigrationBackupCreated, recoveryNotices };
   }
 
-  /** Helper converting legacy flat pages into a complete even-length book. */
-  private wrapLegacyPagesIntoBook(legacyPages: NotebookPage[]): NotebookBook {
-    const pages = legacyPages
-      .map((p, idx) => normalizePage(p, idx + 1))
-      .sort((a, b) => a.pageNumber - b.pageNumber)
-      .map((p, idx) => ({ ...p, pageNumber: idx + 1 }));
+  /** Convenience wrapper returning just the normalized books array. */
+  async loadBooks(): Promise<NotebookBook[]> {
+    const res = await this.loadBooksWithReport();
+    return res.books;
+  }
 
-    // Ensure at least 2 pages so fullscreen spreads open cleanly right away.
-    if (pages.length % 2 === 1) {
-      const last = pages[pages.length - 1];
-      pages.push(
-        createBlankPage(pages.length + 1, {
-          font: last.font,
-          fontSize: last.fontSize,
-          inkColor: last.inkColor,
-          headingInk: last.inkColor,
-        })
-      );
-    }
-
-    const now = new Date().toISOString();
-    return {
-      id: createBookId(),
-      title: 'My First Notebook',
-      createdAt: pages[0]?.createdAt ?? now,
-      updatedAt: now,
-      currentPageIndex: 0,
-      currentSpreadIndex: 0,
-      pages,
+  private async writePreMigrationBackup(tag: string, rawPayload: unknown[]): Promise<void> {
+    const now = new Date();
+    const id = `pre-migration-${safeId(tag)}-${buildTimestampKey(now)}`;
+    const snapshot = {
+      schemaVersion: APP_CONFIG.schemaVersion,
+      id,
+      label: `Pre-migration backup (${tag}) — ${formatDateStamp(now.toISOString())}`,
+      createdAt: now.toISOString(),
+      rawPayload,
     };
-  }
-
-  /** Atomically writes a single book to `books/{bookId}.json` (or browser fallback). */
-  async saveBook(book: NotebookBook): Promise<void> {
-    await this.init();
-    const cleanBook = normalizeBook(book, 1);
 
     if (this.mode === 'tauri-fs') {
-      await atomicWriteTextFile(
-        `${BOOKS_DIR}/${cleanBook.id}.json`,
-        JSON.stringify(cleanBook, null, 2)
+      await this.fsPort.atomicWriteText(
+        `${tauriPaths.backupsDir}/backup-${id}.json`,
+        JSON.stringify(snapshot, null, 2)
       );
       return;
     }
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      await idbPut(db, STORE_BOOKS, cleanBook);
+      await idbPut(db, IDB_STORES.backups, snapshot);
       return;
     }
 
-    const books = lsRead<NotebookBook[]>(LS_BOOKS_KEY, []);
-    const idx = books.findIndex((b) => b.id === cleanBook.id);
-    if (idx >= 0) books[idx] = cleanBook;
-    else books.push(cleanBook);
-    lsWrite(LS_BOOKS_KEY, books);
+    const list = lsRead<unknown[]>(LS_KEYS.backups, []);
+    list.unshift(snapshot);
+    lsWrite(LS_KEYS.backups, list.slice(0, MAX_BACKUP_SNAPSHOTS + 5));
+  }
+
+  /** Atomically writes a single book (serialized to prevent out-of-order overwrites). */
+  async saveBook(book: NotebookBook): Promise<void> {
+    await this.init();
+    const cleanBook = normalizeBook(book, 1);
+
+    return this.enqueueWrite(`book:${cleanBook.id}`, async () => {
+      if (this.mode === 'tauri-fs') {
+        await this.fsPort.atomicWriteText(
+          `${tauriPaths.booksDir}/${cleanBook.id}.json`,
+          JSON.stringify(cleanBook, null, 2)
+        );
+        return;
+      }
+
+      if (this.mode === 'indexeddb') {
+        const db = await openIndexedDb();
+        await idbPut(db, IDB_STORES.books, cleanBook);
+        return;
+      }
+
+      const books = lsRead<NotebookBook[]>(LS_KEYS.books, []);
+      const idx = books.findIndex((b) => b.id === cleanBook.id);
+      if (idx >= 0) books[idx] = cleanBook;
+      else books.push(cleanBook);
+      lsWrite(LS_KEYS.books, books);
+    });
   }
 
   async saveAllBooks(books: NotebookBook[]): Promise<void> {
@@ -678,20 +509,19 @@ export class StorageService {
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      await idbClear(db, STORE_BOOKS);
+      await idbClear(db, IDB_STORES.books);
       for (const book of books) {
-        await idbPut(db, STORE_BOOKS, normalizeBook(book, 1));
+        await idbPut(db, IDB_STORES.books, normalizeBook(book, 1));
       }
       return;
     }
 
     lsWrite(
-      LS_BOOKS_KEY,
+      LS_KEYS.books,
       books.map((b, i) => normalizeBook(b, i + 1))
     );
   }
 
-  /** Soft-deletes a book safely into `trash/{bookId}.json` for one-click recovery. */
   async moveBookToTrash(book: NotebookBook): Promise<NotebookBook> {
     await this.init();
     const trashed: NotebookBook = {
@@ -700,58 +530,58 @@ export class StorageService {
     };
 
     if (this.mode === 'tauri-fs') {
-      const { BaseDirectory, exists, remove } = await getTauriFs();
-      // Always write into trash FIRST so failure cannot lose a book.
-      await atomicWriteTextFile(
-        `${TRASH_DIR}/${trashed.id}.json`,
+      await this.fsPort.atomicWriteText(
+        `${tauriPaths.trashDir}/${trashed.id}.json`,
         JSON.stringify(trashed, null, 2)
       );
-      const activePath = `${BOOKS_DIR}/${trashed.id}.json`;
-      if (await exists(activePath, { baseDir: BaseDirectory.Document })) {
-        await remove(activePath, { baseDir: BaseDirectory.Document });
-      }
+      await this.fsPort.removeFile(`${tauriPaths.booksDir}/${trashed.id}.json`);
       return trashed;
     }
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      await idbPut(db, STORE_TRASH, trashed);
-      await idbDelete(db, STORE_BOOKS, trashed.id);
+      await idbPut(db, IDB_STORES.trash, trashed);
+      await idbDelete(db, IDB_STORES.books, trashed.id);
       return trashed;
     }
 
-    const books = lsRead<NotebookBook[]>(LS_BOOKS_KEY, []).filter((b) => b.id !== trashed.id);
-    const trash = lsRead<NotebookBook[]>(LS_TRASH_KEY, []).filter((b) => b.id !== trashed.id);
+    const books = lsRead<NotebookBook[]>(LS_KEYS.books, []).filter((b) => b.id !== trashed.id);
+    const trash = lsRead<NotebookBook[]>(LS_KEYS.trash, []).filter((b) => b.id !== trashed.id);
     trash.unshift(trashed);
-    lsWrite(LS_BOOKS_KEY, books);
-    lsWrite(LS_TRASH_KEY, trash);
+    lsWrite(LS_KEYS.books, books);
+    lsWrite(LS_KEYS.trash, trash);
     return trashed;
   }
 
-  /** Lists soft-deleted books newest-first (ignoring legacy single-page trash items). */
   async loadTrash(): Promise<NotebookBook[]> {
     await this.init();
-    let items: Array<Partial<NotebookBook>> = [];
+    let items: unknown[] = [];
 
     if (this.mode === 'tauri-fs') {
-      items = await tauriReadJsonDir<Partial<NotebookBook>>(
-        TRASH_DIR,
+      const entries = await this.fsPort.readJsonDir(
+        tauriPaths.trashDir,
         (name) => name.endsWith('.json') && !name.endsWith('.tmp')
       );
+      for (const entry of entries) {
+        try {
+          items.push(JSON.parse(entry.text));
+        } catch {
+          // Ignore corrupt trash entry.
+        }
+      }
     } else if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      items = await idbGetAll<Partial<NotebookBook>>(db, STORE_TRASH);
+      items = await idbGetAll<unknown>(db, IDB_STORES.trash);
     } else {
-      items = lsRead<Array<Partial<NotebookBook>>>(LS_TRASH_KEY, []);
+      items = lsRead<unknown[]>(LS_KEYS.trash, []);
     }
 
     return items
-      .filter((item): item is NotebookBook => Array.isArray(item.pages))
+      .filter(isValidRawBook)
       .map((b, i) => normalizeBook(b, i + 1))
       .sort((a, b) => (b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''));
   }
 
-  /** Restores a trashed book safely back into `books/`. */
   async restoreBookFromTrash(book: NotebookBook): Promise<NotebookBook> {
     await this.init();
     const { deletedAt: _removed, ...rest } = book;
@@ -761,30 +591,26 @@ export class StorageService {
     };
 
     if (this.mode === 'tauri-fs') {
-      const { BaseDirectory, exists, remove } = await getTauriFs();
-      await atomicWriteTextFile(
-        `${BOOKS_DIR}/${restored.id}.json`,
+      await this.fsPort.atomicWriteText(
+        `${tauriPaths.booksDir}/${restored.id}.json`,
         JSON.stringify(restored, null, 2)
       );
-      const trashPath = `${TRASH_DIR}/${restored.id}.json`;
-      if (await exists(trashPath, { baseDir: BaseDirectory.Document })) {
-        await remove(trashPath, { baseDir: BaseDirectory.Document });
-      }
+      await this.fsPort.removeFile(`${tauriPaths.trashDir}/${restored.id}.json`);
       return restored;
     }
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      await idbPut(db, STORE_BOOKS, restored);
-      await idbDelete(db, STORE_TRASH, restored.id);
+      await idbPut(db, IDB_STORES.books, restored);
+      await idbDelete(db, IDB_STORES.trash, restored.id);
       return restored;
     }
 
-    const trash = lsRead<NotebookBook[]>(LS_TRASH_KEY, []).filter((b) => b.id !== restored.id);
-    const books = lsRead<NotebookBook[]>(LS_BOOKS_KEY, []);
+    const trash = lsRead<NotebookBook[]>(LS_KEYS.trash, []).filter((b) => b.id !== restored.id);
+    const books = lsRead<NotebookBook[]>(LS_KEYS.books, []);
     books.push(restored);
-    lsWrite(LS_TRASH_KEY, trash);
-    lsWrite(LS_BOOKS_KEY, books);
+    lsWrite(LS_KEYS.trash, trash);
+    lsWrite(LS_KEYS.books, books);
     return restored;
   }
 
@@ -793,23 +619,19 @@ export class StorageService {
     const id = safeId(bookId);
 
     if (this.mode === 'tauri-fs') {
-      const { BaseDirectory, exists, remove } = await getTauriFs();
-      const trashPath = `${TRASH_DIR}/${id}.json`;
-      if (await exists(trashPath, { baseDir: BaseDirectory.Document })) {
-        await remove(trashPath, { baseDir: BaseDirectory.Document });
-      }
+      await this.fsPort.removeFile(`${tauriPaths.trashDir}/${id}.json`);
       return;
     }
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      await idbDelete(db, STORE_TRASH, id);
+      await idbDelete(db, IDB_STORES.trash, id);
       return;
     }
 
     lsWrite(
-      LS_TRASH_KEY,
-      lsRead<NotebookBook[]>(LS_TRASH_KEY, []).filter((b) => b.id !== id)
+      LS_KEYS.trash,
+      lsRead<NotebookBook[]>(LS_KEYS.trash, []).filter((b) => b.id !== id)
     );
   }
 
@@ -820,47 +642,52 @@ export class StorageService {
     }
   }
 
-  /** Loads rolling library backup snapshots newest-first. */
   async loadBackups(): Promise<BackupSnapshot[]> {
     await this.init();
-    let rawList: Array<Partial<BackupSnapshot & { pages?: NotebookPage[] }>> = [];
+    let rawList: unknown[] = [];
 
     if (this.mode === 'tauri-fs') {
-      rawList = await tauriReadJsonDir<Partial<BackupSnapshot & { pages?: NotebookPage[] }>>(
-        BACKUPS_DIR,
-        (name) => name.startsWith('backup-') && name.endsWith('.json')
+      const entries = await this.fsPort.readJsonDir(
+        tauriPaths.backupsDir,
+        (name) => name.startsWith('backup-') && name.endsWith('.json') && !name.endsWith('.tmp')
       );
+      for (const entry of entries) {
+        try {
+          rawList.push(JSON.parse(entry.text));
+        } catch {
+          // Ignore corrupt backup snapshot while checking remaining snapshots.
+        }
+      }
     } else if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      rawList = await idbGetAll<Partial<BackupSnapshot & { pages?: NotebookPage[] }>>(
-        db,
-        STORE_BACKUPS
-      );
+      rawList = await idbGetAll<unknown>(db, IDB_STORES.backups);
     } else {
-      rawList = lsRead<Array<Partial<BackupSnapshot & { pages?: NotebookPage[] }>>>(
-        LS_BACKUPS_KEY,
-        []
-      );
+      rawList = lsRead<unknown[]>(LS_KEYS.backups, []);
     }
 
-    // Upgrade legacy single-notebook backups seamlessly in-memory for recovery.
     return rawList
-      .map((snap): BackupSnapshot | null => {
+      .map((item): BackupSnapshot | null => {
+        if (typeof item !== 'object' || item === null) return null;
+        const snap = item as Partial<BackupSnapshot & { pages?: NotebookPage[] }>;
         if (!snap.id || !snap.createdAt) return null;
+
         if (Array.isArray(snap.books)) {
-          const books = snap.books.map((b, i) => normalizeBook(b, i + 1));
+          const validBooks = snap.books.filter(isValidRawBook).map((b, i) => normalizeBook(b, i + 1));
           return {
+            schemaVersion: snap.schemaVersion ?? APP_CONFIG.schemaVersion,
             id: snap.id,
             label: snap.label || `Backup — ${formatDateStamp(snap.createdAt)}`,
             createdAt: snap.createdAt,
-            bookCount: books.length,
-            totalPages: books.reduce((sum, b) => sum + b.pages.length, 0),
-            books,
+            bookCount: validBooks.length,
+            totalPages: validBooks.reduce((sum, b) => sum + b.pages.length, 0),
+            books: validBooks,
           };
         }
+
         if (Array.isArray(snap.pages) && snap.pages.length > 0) {
-          const wrapped = this.wrapLegacyPagesIntoBook(snap.pages);
+          const wrapped = migrateLegacyPagesToBook(snap.pages);
           return {
+            schemaVersion: APP_CONFIG.schemaVersion,
             id: snap.id,
             label: `${snap.label || 'Legacy backup'} (single book)`,
             createdAt: snap.createdAt,
@@ -869,24 +696,23 @@ export class StorageService {
             books: [wrapped],
           };
         }
+
         return null;
       })
       .filter((s): s is BackupSnapshot => s !== null)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  /** Saves a rolling daily (or manual timestamped) backup snapshot of all books. */
   async createBackup(books: NotebookBook[], manual = false): Promise<BackupSnapshot> {
     await this.init();
     const now = new Date();
     const dateKey = toLocalDateKey(now);
-    const timeKey = `${String(now.getHours()).padStart(2, '0')}${String(
-      now.getMinutes()
-    ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+    const id = manual ? `manual-${buildTimestampKey(now)}` : dateKey;
+    const normalized = books.map((b, i) => normalizeBook(b, i + 1));
+    const totalPages = normalized.reduce((sum, b) => sum + b.pages.length, 0);
 
-    const id = manual ? `manual-${dateKey}-${timeKey}` : dateKey;
-    const totalPages = books.reduce((sum, b) => sum + b.pages.length, 0);
     const snapshot: BackupSnapshot = {
+      schemaVersion: APP_CONFIG.schemaVersion,
       id,
       label: manual
         ? `Manual snapshot — ${formatDateStamp(now.toISOString())} ${now.toLocaleTimeString([], {
@@ -895,27 +721,22 @@ export class StorageService {
           })}`
         : `Daily backup — ${formatDateStamp(now.toISOString())}`,
       createdAt: now.toISOString(),
-      bookCount: books.length,
+      bookCount: normalized.length,
       totalPages,
-      books,
+      books: normalized,
     };
 
     if (this.mode === 'tauri-fs') {
-      await atomicWriteTextFile(
-        `${BACKUPS_DIR}/backup-${id}.json`,
+      await this.fsPort.atomicWriteText(
+        `${tauriPaths.backupsDir}/backup-${id}.json`,
         JSON.stringify(snapshot, null, 2)
       );
-      const all = await this.loadBackups();
-      if (all.length > MAX_BACKUP_SNAPSHOTS) {
-        const { BaseDirectory, remove } = await getTauriFs();
-        for (const old of all.slice(MAX_BACKUP_SNAPSHOTS)) {
-          try {
-            await remove(`${BACKUPS_DIR}/backup-${safeId(old.id)}.json`, {
-              baseDir: BaseDirectory.Document,
-            });
-          } catch {
-            // Non-critical pruning error
-          }
+      const all = (await this.loadBackups()).filter((s) => !s.id.startsWith('pre-migration-'));
+      for (const old of all.slice(MAX_BACKUP_SNAPSHOTS)) {
+        try {
+          await this.fsPort.removeFile(`${tauriPaths.backupsDir}/backup-${safeId(old.id)}.json`);
+        } catch {
+          // Non-critical pruning error
         }
       }
       return snapshot;
@@ -923,17 +744,17 @@ export class StorageService {
 
     if (this.mode === 'indexeddb') {
       const db = await openIndexedDb();
-      await idbPut(db, STORE_BACKUPS, snapshot);
-      const all = await this.loadBackups();
+      await idbPut(db, IDB_STORES.backups, snapshot);
+      const all = (await this.loadBackups()).filter((s) => !s.id.startsWith('pre-migration-'));
       for (const old of all.slice(MAX_BACKUP_SNAPSHOTS)) {
-        await idbDelete(db, STORE_BACKUPS, old.id);
+        await idbDelete(db, IDB_STORES.backups, old.id);
       }
       return snapshot;
     }
 
-    const list = lsRead<BackupSnapshot[]>(LS_BACKUPS_KEY, []).filter((b) => b.id !== id);
+    const list = lsRead<BackupSnapshot[]>(LS_KEYS.backups, []).filter((b) => b.id !== id);
     list.unshift(snapshot);
-    lsWrite(LS_BACKUPS_KEY, list.slice(0, MAX_BACKUP_SNAPSHOTS));
+    lsWrite(LS_KEYS.backups, list.slice(0, MAX_BACKUP_SNAPSHOTS));
     return snapshot;
   }
 
@@ -951,7 +772,7 @@ export class StorageService {
   }
 
   /* ==========================================================================
-   * Export Helpers (Single Page, Current Book, Full Library)
+   * Export Helpers
    * ======================================================================== */
 
   private async saveTextExport(
@@ -963,7 +784,7 @@ export class StorageService {
     if (isTauriRuntime()) {
       try {
         const { save } = await import('@tauri-apps/plugin-dialog');
-        const { writeTextFile } = await getTauriFs();
+        const { writeTextFile } = await import('@tauri-apps/plugin-fs');
         const selectedPath = await save({
           defaultPath: filename,
           filters: [{ name: filterName, extensions: [extension] }],
@@ -972,7 +793,7 @@ export class StorageService {
         await writeTextFile(selectedPath, content);
         return true;
       } catch (err) {
-        console.warn('[LapBook] Native save dialog failed, using browser download:', err);
+        console.warn(`[${APP_CONFIG.identity.appName}] Native save dialog failed:`, err);
       }
     }
 
@@ -993,6 +814,7 @@ export class StorageService {
   }
 
   async exportPageAsMarkdown(bookTitle: string, page: NotebookPage): Promise<boolean> {
+    const slug = APP_CONFIG.identity.productSlug;
     const heading = page.heading.trim() || `Page ${page.pageNumber}`;
     const md = [
       `# ${heading}`,
@@ -1004,7 +826,7 @@ export class StorageService {
     ].join('\n');
 
     return this.saveTextExport(
-      `lapbook-${slugifyTitle(bookTitle, 'book')}-p${page.pageNumber}.md`,
+      `${slug}-${slugifyTitle(bookTitle, 'book')}-p${page.pageNumber}.md`,
       md,
       'md',
       'Markdown Document'
@@ -1012,6 +834,7 @@ export class StorageService {
   }
 
   async exportBookAsMarkdown(book: NotebookBook): Promise<boolean> {
+    const { appName, productSlug } = APP_CONFIG.identity;
     const sections = book.pages.map((page) => {
       const heading = page.heading.trim() || `Untitled Page ${page.pageNumber}`;
       return [
@@ -1026,7 +849,7 @@ export class StorageService {
     const md = [
       `# ${book.title}`,
       '',
-      `Exported from LapBook · ${formatDateStamp(new Date().toISOString())} · ${book.pages.length} pages`,
+      `Exported from ${appName} · ${formatDateStamp(new Date().toISOString())} · ${book.pages.length} pages`,
       '',
       '---',
       '',
@@ -1035,7 +858,7 @@ export class StorageService {
     ].join('\n');
 
     return this.saveTextExport(
-      `lapbook-${slugifyTitle(book.title, 'book')}-${toLocalDateKey()}.md`,
+      `${productSlug}-${slugifyTitle(book.title, 'book')}-${toLocalDateKey()}.md`,
       md,
       'md',
       'Markdown Document'
@@ -1043,16 +866,17 @@ export class StorageService {
   }
 
   async exportLibraryAsJson(books: NotebookBook[]): Promise<boolean> {
+    const { appName, productSlug } = APP_CONFIG.identity;
     const payload = {
-      app: 'LapBook',
-      schemaVersion: 2,
+      app: appName,
+      schemaVersion: APP_CONFIG.schemaVersion,
       exportedAt: new Date().toISOString(),
       bookCount: books.length,
       totalPages: books.reduce((sum, b) => sum + b.pages.length, 0),
       books,
     };
     return this.saveTextExport(
-      `lapbook-library-backup-${toLocalDateKey()}.json`,
+      `${productSlug}-library-backup-${toLocalDateKey()}.json`,
       JSON.stringify(payload, null, 2),
       'json',
       'JSON Backup'
@@ -1060,6 +884,9 @@ export class StorageService {
   }
 
   exportAsPrintablePdf(pages: NotebookPage[], docTitle: string): void {
+    const { marginLine, ruleLine, sepiaMuted, headingRuleStroke } = APP_CONFIG.paperTheme;
+    const inkBlue = APP_CONFIG.inks.find((i) => i.id === 'blue')?.hex ?? '#1b3b6f';
+    const inkBlack = APP_CONFIG.inks.find((i) => i.id === 'black')?.hex ?? '#1c1b1a';
     const sections = pages
       .map((page) => {
         const title = escapeHtml(page.heading.trim() || `Page ${page.pageNumber}`);
@@ -1084,19 +911,20 @@ export class StorageService {
     <title>${escapeHtml(docTitle)}</title>
     <style>
       @page { margin: 16mm 18mm; }
-      body { font-family: Georgia, 'Times New Roman', serif; color: #1c1b1a; background: #fff; margin: 0; padding: 0; }
-      .print-page { page-break-after: always; border-left: 2px solid #e2a4a0; padding-left: 16px; min-height: 230mm; }
+      body { font-family: ${APP_CONFIG.typography.serifUi}; color: ${inkBlack}; background: #fff; margin: 0; padding: 0; }
+      .print-page { page-break-after: always; border-left: 2px solid ${marginLine}; padding-left: 16px; min-height: 230mm; }
       .print-page:last-child { page-break-after: auto; }
-      .print-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #d6c7a9; padding-bottom: 6px; margin-bottom: 14px; }
-      .print-header h1 { margin: 0; font-size: 22px; color: #1b3b6f; }
-      .print-meta { font-size: 11px; color: #7c6b53; }
+      .print-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid ${headingRuleStroke}; padding-bottom: 6px; margin-bottom: 14px; }
+      .print-header h1 { margin: 0; font-size: 22px; color: ${inkBlue}; }
+      .print-meta { font-size: 11px; color: ${sepiaMuted}; }
       .print-body {
         font-size: 14px;
         line-height: 28px;
-        background-image: repeating-linear-gradient(to bottom, transparent 0px, transparent 27px, #e8dfcb 27px, #e8dfcb 28px);
+        background-image: repeating-linear-gradient(to bottom, transparent 0px, transparent 27px, ${ruleLine} 27px, ${ruleLine} 28px);
       }
       .print-body div, .print-body p { margin: 0; min-height: 28px; }
-      .empty { color: #8c7b64; font-style: italic; }
+      .print-body span { line-height: 0; }
+      .empty { color: ${sepiaMuted}; font-style: italic; }
     </style>
   </head>
   <body>${sections}</body>

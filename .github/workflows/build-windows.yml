@@ -1,8 +1,8 @@
 name: Build Windows Installer (LapBook)
 
 # Compiles the real native Tauri v2 Windows desktop installers:
-#   - NSIS installer (.exe): LapBook_1.0.0_x64-setup.exe
-#   - MSI installer  (.msi): LapBook_1.0.0_x64_en-US.msi
+#   - NSIS installer (.exe): LapBook_1.1.0_x64-setup.exe
+#   - MSI installer  (.msi): LapBook_1.1.0_x64_en-US.msi
 #
 # Runs automatically on pushes to `master` affecting app code, or manually
 # from the GitHub Actions tab ("Run workflow"). Finished installers are
@@ -17,6 +17,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.ts'
+      - 'vitest.config.ts'
+      - 'eslint.config.js'
       - '.github/workflows/build-windows.yml'
   workflow_dispatch:
 
@@ -35,7 +37,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Set up stable Rust toolchain
@@ -50,6 +52,12 @@ jobs:
 
       - name: Install npm dependencies
         run: npm ci
+
+      - name: Run type check, lint, and unit tests
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
 
       - name: Generate Tauri-compliant multi-resolution Windows icons
         run: npx tauri icon src-tauri/icons/icon.png
@@ -73,22 +81,24 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
 
-      - name: Publish installers to GitHub Release (v1.0.1)
+      - name: Publish installers to GitHub Release (v1.1.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: LapBook v1.0.1 — Windows Desktop Installer
+          tag_name: v1.1.0
+          name: LapBook v1.1.0 — Windows Desktop Installer
           body: |
-            ## LapBook — Old Book Notebook v1.0.1 (Windows x64)
+            ## LapBook — Old Book Notebook v1.1.0 (Windows x64)
 
-            ### What's Fixed in v1.0.1
-            - **Default page headings:** Every page defaults to bold fountain-blue `page-1`, `page-2`, `page-3`, … above a subtle grey underline rule (still editable, auto-generated for new and arrow-created pages).
-            - **Inline font, size & ink isolation:** Changing ink color (Black/Blue/Red), handwriting font, or font size never retroactively alters previously written text — applies strictly to highlighted text or newly typed characters, persisted cleanly per span inside `books/{bookId}.json`.
-            - **Clean fresh rebuild:** Previous binaries and bundle outputs wiped prior to compiling.
+            ### What's New & Fixed in v1.1.0
+            - **Keyboard handling fix:** Plain `ArrowLeft`/`ArrowRight` and `Ctrl+ArrowLeft`/`Ctrl+ArrowRight` stay inside text editors and inputs (preserving word-jump). Use `Ctrl+PageUp`/`Ctrl+PageDown` to turn pages while typing. Ignores IME composition, held-key repeats, and input during flip animations, and never spawns extra trailing blank pages.
+            - **Locked ruled-line grid:** One shared `--line-height` (`44px`, exact integer physical pixels at 100/125/150% Windows scaling) across ruled background, headings, and text; inline formatting uses `line-height: 0` with clamped sizes (`16px–28px`) and per-font baseline offsets across all 5 bundled fonts.
+            - **ProseMirror editor & real pagination:** Fixed logical page size (`680×900px`) uniformly scaled in windowed and F11 spread modes (zero re-wrapping), automatic forward overflow cascading with caret/mark preservation, long-word splitting, `Backspace` pull-back at page start, and book-level Undo/Redo.
+            - **Safer local storage:** `schemaVersion: 3` with pre-migration backups, corrupted book quarantine and backup recovery, serialized atomic `.tmp` -> rename writes, truthful save status with retry, flush on Tauri window close, and strict HTML paste sanitization.
+            - **Unified typed config & tests:** Fonts, inks, paper theme, page geometry, line height, and shortcuts centralized in `src/config/appConfig.ts`, verified with ESLint, TypeScript strict mode, and 25 unit tests.
 
             Choose either installer below:
-            - **`LapBook_1.0.1_x64-setup.exe`** (Recommended — fast per-user install, no admin required)
-            - **`LapBook_1.0.1_x64_en-US.msi`** (Standard Windows Installer package)
+            - **`LapBook_1.1.0_x64-setup.exe`** (Recommended — fast per-user install, no admin required)
+            - **`LapBook_1.1.0_x64_en-US.msi`** (Standard Windows Installer package)
 
             All books save 100% locally in `Documents/OldBookNotes/books/{bookId}.json` with atomic writes, rolling daily backups, and offline handwriting fonts.
           files: |

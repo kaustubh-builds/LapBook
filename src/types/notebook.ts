@@ -1,17 +1,15 @@
 /**
- * Core data models for LapBook — Old Book Notebook (Multi-Book Edition).
+ * Core strict TypeScript data models for the journal application.
  *
- * Every Book / Notebook is persisted as a self-contained JSON document inside
- * `Documents/OldBookNotes/books/{bookId}.json` (and mirrored inside IndexedDB
- * when running outside Tauri). Keeping all interfaces here guarantees strict
- * schema parity across the React UI, undo/redo stacks, cross-book search,
- * backups, trash recovery, and both storage backends.
+ * All persisted JSON documents (`books/{bookId}.json`, `backups/*.json`,
+ * `trash/*.json`, `settings.json`) include a `schemaVersion` so migrations
+ * and corruption recovery remain deterministic across releases.
  */
 
-/** Identifiers for the three tactile fountain-pen ink swatches. */
+/** Identifiers for the configured fountain-pen ink swatches. */
 export type InkId = 'black' | 'blue' | 'red';
 
-/** Identifiers for the five bundled offline handwriting typefaces. */
+/** Identifiers for the bundled offline handwriting typefaces. */
 export type FontId =
   | 'caveat'
   | 'kalam'
@@ -21,34 +19,171 @@ export type FontId =
 
 /** Metadata describing one fountain-pen ink swatch. */
 export interface InkOption {
-  id: InkId;
-  label: string;
+  readonly id: InkId;
+  readonly label: string;
   /** Exact hex pigment color used for text, caret, and ink-drop indicators. */
-  hex: string;
+  readonly hex: string;
+  /** RGB triple used for palette matching when sanitizing pasted HTML. */
+  readonly rgb: readonly [number, number, number];
   /** Lighter translucent tint used for soft hover bleed halos. */
-  glow: string;
+  readonly glow: string;
   /** Short description shown in tooltips. */
-  description: string;
+  readonly description: string;
   /** Alt + <number> shortcut key for instant switching. */
-  shortcutDigit: '1' | '2' | '3';
+  readonly shortcutDigit: '1' | '2' | '3';
 }
 
 /** Metadata describing one offline handwriting font. */
 export interface FontOption {
-  id: FontId;
-  label: string;
+  readonly id: FontId;
+  readonly label: string;
   /** CSS font-family stack ending with local fallback fonts. */
-  cssFamily: string;
+  readonly cssFamily: string;
   /**
-   * Subtle vertical offset (in pixels at 24px base size) so each font's
-   * baseline sits naturally *on* the horizontal ruled line rather than
-   * floating above or dipping below it.
+   * Subtle vertical offset (in pixels at reference size) so each font's
+   * baseline rests visually *on* the horizontal ruled line without changing
+   * line-box height (`position: relative; top: ...`).
    */
-  baselineOffsetAt24: number;
-  /** Slightly scales the dedicated heading slot for visual balance. */
-  headingScale: number;
+  readonly baselineOffsetAtRef: number;
+  /** Reference pixel size at which `baselineOffsetAtRef` was tuned. */
+  readonly baselineRefSize: number;
   /** Short character note shown in the font selector menu. */
-  vibe: string;
+  readonly vibe: string;
+}
+
+/** Visual theme color tokens driving CSS custom properties. */
+export interface PaperThemeConfig {
+  readonly deskBg: string;
+  readonly toolbarBg: string;
+  readonly toolbarBorder: string;
+  readonly leatherTop: string;
+  readonly leatherBottom: string;
+  readonly leatherStitch: string;
+  readonly brassGold: string;
+  readonly brassBright: string;
+  readonly parchmentBg: string;
+  readonly parchmentDeep: string;
+  readonly marginLine: string;
+  readonly ruleLine: string;
+  readonly headingRuleStroke: string;
+  readonly sageBg: string;
+  readonly sageBorder: string;
+  readonly sageText: string;
+  readonly sepiaMuted: string;
+}
+
+/** Fixed logical page geometry shared across windowed, fullscreen, and spread modes. */
+export interface PageLayoutConfig {
+  readonly pageWidthPx: number;
+  readonly pageHeightPx: number;
+  readonly marginLineLeftPx: number;
+  readonly paddingTopPx: number;
+  readonly paddingLeftPx: number;
+  readonly paddingRightPx: number;
+  readonly headingHeightPx: number;
+  readonly headingGapPx: number;
+  readonly lineHeightPx: number;
+  readonly linesPerPage: number;
+  readonly bodyBottomGapPx: number;
+  readonly footerHeightPx: number;
+  readonly bodyWidthPx: number;
+  readonly bodyHeightPx: number;
+  readonly baselineShiftPx: number;
+  readonly spreadCoverPadX: number;
+  readonly spreadCoverPadTop: number;
+  readonly spreadCoverPadBottom: number;
+  readonly spreadEdgeWidthMax: number;
+  readonly minScale: number;
+  readonly maxScale: number;
+}
+
+/** Typography bounds and defaults for the ruled-line editor. */
+export interface TypographyConfig {
+  readonly fontSizeMin: number;
+  readonly fontSizeMax: number;
+  readonly fontSizeStep: number;
+  readonly defaultFont: FontId;
+  readonly defaultFontSize: number;
+  readonly defaultInk: InkId;
+  readonly headingFont: FontId;
+  readonly headingFontSizePx: number;
+  readonly headingInk: InkId;
+  readonly serifUi: string;
+  readonly sansUi: string;
+}
+
+/** Single keyboard shortcut binding definition. */
+export interface ShortcutBinding {
+  readonly key: string;
+  readonly mod?: boolean;
+  readonly shift?: boolean;
+  readonly alt?: boolean;
+  readonly allowInEditable?: boolean;
+}
+
+/** Full typed shortcut map used by both keyboard handler and tooltips. */
+export interface ShortcutsConfig {
+  readonly toggleFullscreen: readonly ShortcutBinding[];
+  readonly search: readonly ShortcutBinding[];
+  readonly prevPageInEditor: readonly ShortcutBinding[];
+  readonly nextPageInEditor: readonly ShortcutBinding[];
+  readonly prevPageOutsideEditor: readonly ShortcutBinding[];
+  readonly nextPageOutsideEditor: readonly ShortcutBinding[];
+  readonly bold: readonly ShortcutBinding[];
+  readonly italic: readonly ShortcutBinding[];
+  readonly underline: readonly ShortcutBinding[];
+  readonly undo: readonly ShortcutBinding[];
+  readonly redo: readonly ShortcutBinding[];
+  readonly ink1: readonly ShortcutBinding[];
+  readonly ink2: readonly ShortcutBinding[];
+  readonly ink3: readonly ShortcutBinding[];
+  readonly escape: readonly ShortcutBinding[];
+}
+
+/** Storage paths, identifiers, and app metadata. */
+export interface AppIdentityConfig {
+  readonly appName: string;
+  readonly appSubtitle: string;
+  readonly productSlug: string;
+  readonly defaultBookTitle: string;
+  readonly untitledBookTitle: string;
+  readonly legacyBookTitle: string;
+  readonly storageFolder: string;
+  readonly booksSubdir: string;
+  readonly legacyPagesSubdir: string;
+  readonly backupsSubdir: string;
+  readonly trashSubdir: string;
+  readonly corruptedSubdir: string;
+  readonly settingsFile: string;
+  readonly idbName: string;
+  readonly idbLegacyName: string;
+  readonly idbVersion: number;
+  readonly lsPrefix: string;
+  readonly sidebarHeading: string;
+}
+
+/** Timing and retention limits. */
+export interface AppTimingConfig {
+  readonly autoSaveDebounceMs: number;
+  readonly pageFlipDurationMs: number;
+  readonly historyCoalesceMs: number;
+  readonly toastDurationMs: number;
+  readonly maxBackupSnapshots: number;
+  readonly maxUndoDepth: number;
+}
+
+/** Master application configuration type. */
+export interface AppConfig {
+  readonly identity: AppIdentityConfig;
+  readonly schemaVersion: number;
+  readonly timing: AppTimingConfig;
+  readonly pageLayout: PageLayoutConfig;
+  readonly typography: TypographyConfig;
+  readonly paperTheme: PaperThemeConfig;
+  readonly inks: readonly InkOption[];
+  readonly fonts: readonly FontOption[];
+  readonly shortcuts: ShortcutsConfig;
+  readonly bodyPlaceholder: string;
 }
 
 /** Single ruled parchment page inside a `NotebookBook`. */
@@ -60,17 +195,17 @@ export interface NotebookPage {
   /** Dedicated bold heading displayed above the first ruled line. */
   heading: string;
   /**
-   * Sanitized inline HTML holding text, line breaks, ink colors,
-   * bold, italic, and underline formatting.
+   * Sanitized semantic inline HTML (`<p>`, `<strong>`, `<em>`, `<u>`, `<br>`,
+   * validated `<span data-ink/data-font/data-size>`).
    */
   bodyHtmlOrBlocks: string;
-  /** Active handwriting style for this page. */
+  /** Last active handwriting style selected on this page (for caret/new pages). */
   font: FontId;
-  /** Font size in CSS pixels (stepped cleanly in 2px increments). */
+  /** Last active font size in CSS pixels clamped to `[fontSizeMin, fontSizeMax]`. */
   fontSize: number;
-  /** Currently selected fountain-pen ink color held in hand on this page. */
+  /** Last active fountain-pen ink color held in hand on this page. */
   inkColor: InkId;
-  /** Optional ink color specifically for the bold heading slot above the first rule. */
+  /** Ink color specifically for the bold heading slot above the first rule. */
   headingInk?: InkId;
   /** Whether the crimson silk ribbon bookmark is dropped on this page. */
   bookmarked: boolean;
@@ -81,12 +216,14 @@ export interface NotebookPage {
 }
 
 /**
- * Top-level Book / Notebook persisted at `Documents/OldBookNotes/books/{id}.json`.
+ * Top-level Book / Notebook persisted at `{storageFolder}/books/{id}.json`.
  */
 export interface NotebookBook {
+  /** Current storage schema version (`APP_CONFIG.schemaVersion`). */
+  schemaVersion?: number;
   /** Filesystem-safe unique book ID (lowercase letters, digits, hyphens). */
   id: string;
-  /** Display title shown in the `MY BOOKS` leather sidebar and fullscreen bar. */
+  /** Display title shown in the leather sidebar and fullscreen bar. */
   title: string;
   /** ISO-8601 timestamp when this book was created. */
   createdAt: string;
@@ -108,7 +245,7 @@ export interface NotebookBook {
   deletedAt?: string;
 }
 
-/** User interface preferences persisted in `settings.json` / localStorage. */
+/** User interface preferences persisted in `settings.json` / browser storage. */
 export interface NotebookSettings {
   /** Book currently open on the desk. */
   activeBookId: string | null;
@@ -121,14 +258,32 @@ export interface NotebookSettings {
   lastBackupDate: string | null;
 }
 
-/** Snapshot stored under `Documents/OldBookNotes/backups/`. */
+/** Snapshot stored under `{storageFolder}/backups/`. */
 export interface BackupSnapshot {
+  schemaVersion?: number;
   id: string;
   label: string;
   createdAt: string;
   bookCount: number;
   totalPages: number;
   books: NotebookBook[];
+}
+
+/** Metadata returned alongside `loadBooks()` when migrations or recovery occur. */
+export interface RecoveryNotice {
+  readonly fileName: string;
+  readonly bookId: string;
+  readonly recovered: boolean;
+  readonly backupLabel?: string;
+  readonly reason: string;
+}
+
+/** Structured result returned by `storageService.loadBooksWithReport()`. */
+export interface BookLoadResult {
+  readonly books: NotebookBook[];
+  readonly migratedCount: number;
+  readonly preMigrationBackupCreated: boolean;
+  readonly recoveryNotices: readonly RecoveryNotice[];
 }
 
 /** Current auto-save lifecycle indicator shown in the top toolbar pill. */
@@ -153,19 +308,21 @@ export type FlipDirection = 'forward' | 'backward';
 /** Which half of the fullscreen two-page spread currently holds editing focus. */
 export type SpreadSide = 'left' | 'right';
 
-/** Snapshot state for in-memory Undo/Redo of page edits. */
-export interface PageHistoryEntry {
-  heading: string;
-  bodyHtmlOrBlocks: string;
-  font: FontId;
-  fontSize: number;
-  inkColor: InkId;
-  headingInk?: InkId;
+/** Book-level Undo/Redo snapshot capturing multi-page pagination changes safely. */
+export interface BookHistorySnapshot {
+  readonly bookId: string;
+  readonly pages: NotebookPage[];
+  readonly currentPageIndex: number;
+  readonly activePageId: string;
+  readonly caretPos: number | null;
 }
 
-/** Active inline text formatting state reflected in the toolbar buttons. */
+/** Active inline text formatting and pen state reflected in the toolbar. */
 export interface ActiveFormattingState {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  inkColor?: InkId;
+  font?: FontId;
+  fontSize?: number;
 }

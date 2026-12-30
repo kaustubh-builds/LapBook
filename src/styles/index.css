@@ -14,6 +14,7 @@
  */
 
 :root {
+  /* Defaults below are overwritten synchronously on boot by applyConfigCssVariables(). */
   --desk-bg: #2a1c13;
   --toolbar-bg: #f5efe0;
   --toolbar-border: #d8cbb2;
@@ -26,6 +27,7 @@
   --parchment-deep: #e8dcc0;
   --margin-line: #e2a4a0;
   --rule-line: #d6c7a9;
+  --heading-rule-stroke: #8f8677;
   --ink-black: #1c1b1a;
   --ink-blue: #1b3b6f;
   --ink-red: #8b1e24;
@@ -35,6 +37,29 @@
   --sepia-muted: #7c6b53;
   --serif-ui: 'Georgia', 'Cambria', 'Times New Roman', serif;
   --sans-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --line-height: 44px;
+  --page-width: 680px;
+  --page-height: 900px;
+  --page-margin-line-left: 68px;
+  --page-pad-top: 24px;
+  --page-pad-left: 84px;
+  --page-pad-right: 36px;
+  --heading-height: 44px;
+  --heading-gap: 16px;
+  --body-width: 560px;
+  --body-height: 748px;
+  --body-bottom-gap: 24px;
+  --footer-height: 44px;
+  --baseline-shift: 9px;
+  --flip-duration: 560ms;
+  --heading-font-size: 32px;
+  --base-font-size: 24px;
+  --base-font-family: 'Caveat', 'Segoe Script', cursive;
+  --font-offset-caveat: 1px;
+  --font-offset-kalam: 1px;
+  --font-offset-patrick-hand: 1px;
+  --font-offset-shadows-into-light: 2px;
+  --font-offset-dancing-script: 3px;
 }
 
 * {
@@ -413,18 +438,24 @@ body,
   min-width: 0;
   height: 100%;
   display: flex;
-  align-items: stretch;
+  align-items: center;
   justify-content: center;
-  padding: 18px 26px 20px 18px;
+  padding: 18px 26px 20px 26px;
   overflow: hidden;
+}
+
+/* Sized wrapper matching the post-scale visual footprint so centering is exact */
+.scaled-stage-slot {
+  position: relative;
+  flex-shrink: 0;
+  overflow: visible;
 }
 
 /* Perspective container enables true 3D depth during page turns */
 .page-flip-perspective {
   position: relative;
-  width: 100%;
-  max-width: 960px;
-  height: 100%;
+  width: var(--page-width);
+  height: var(--page-height);
   perspective: 2200px;
   perspective-origin: 0% 50%;
 }
@@ -475,13 +506,12 @@ body,
     0 4px 14px rgba(18, 10, 5, 0.36);
 }
 
-/* Normal workspace book frame keeps proportions clean beside the leather sidebar */
+/* Normal workspace book frame keeps exact logical proportions scaled cleanly */
 .normal-book-frame {
   position: relative;
   display: flex;
-  width: 100%;
-  max-width: 960px;
-  height: 100%;
+  width: var(--page-width);
+  height: var(--page-height);
 }
 
 /* Single sheet wrapper inside the 3D stage */
@@ -599,19 +629,19 @@ body,
 }
 
 .flip-anim-forward {
-  animation: lapbookFlipForward 560ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+  animation: lapbookFlipForward var(--flip-duration) cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
 }
 
 .flip-anim-backward {
-  animation: lapbookFlipBackward 560ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+  animation: lapbookFlipBackward var(--flip-duration) cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
 }
 
 .flip-sheen-anim {
-  animation: lapbookSheenPulse 560ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+  animation: lapbookSheenPulse var(--flip-duration) cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
 }
 
 .flip-shadow-anim {
-  animation: lapbookShadowPulse 560ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+  animation: lapbookShadowPulse var(--flip-duration) cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
 }
 
 /* ============================================================================
@@ -621,8 +651,8 @@ body,
   position: relative;
   display: flex;
   flex-direction: column;
-  width: 100%;
-  height: 100%;
+  width: var(--page-width);
+  height: var(--page-height);
   border-radius: 2px 10px 10px 2px;
   background-color: var(--parchment-bg);
   /* Subtle radial aging vignette + SVG paper fiber grain (zero external image files) */
@@ -653,7 +683,7 @@ body,
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 72px;
+  left: var(--page-margin-line-left);
   width: 1.5px;
   background: linear-gradient(
     180deg,
@@ -715,100 +745,151 @@ body,
   transform: translateY(4px) scaleY(1.03);
 }
 
-/* Scrollable lined writing body */
-.parchment-scroll {
+/* Fixed-height, zero-scrollbar page body frame shared across all modes */
+.parchment-body-frame {
   position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 20px 44px 36px 92px;
-  scroll-behavior: smooth;
+  overflow: hidden;
+  padding: var(--page-pad-top) var(--page-pad-right) 0 var(--page-pad-left);
 }
 
-.parchment-scroll::-webkit-scrollbar {
-  width: 8px;
+/* Heading slot strictly locked to one shared --line-height band */
+.page-heading-slot {
+  position: relative;
+  height: var(--heading-height);
+  margin-bottom: var(--heading-gap);
+  padding-right: 32px;
+  flex-shrink: 0;
 }
-.parchment-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.parchment-scroll::-webkit-scrollbar-thumb {
-  background: rgba(162, 140, 108, 0.35);
-  border-radius: 999px;
-}
-.parchment-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(140, 118, 86, 0.56);
+
+.page-heading-rule {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  display: block;
+  width: 100%;
+  height: 8px;
+  pointer-events: none;
+  user-select: none;
 }
 
 /**
  * Mathematically locked horizontal ruled-line editor.
- * CSS vars passed inline from `BookPage.tsx`:
- *   --rule-step: exact integer px line-height (e.g. 40px)
- *   --active-ink: current fountain-pen hex color for caret-color
- *   --baseline-offset: tiny per-font tweak so strokes sit *on* the line
+ * One shared `--line-height` variable drives:
+ *   - repeating horizontal rules (`#D6C7A9`)
+ *   - heading height and line-height
+ *   - ProseMirror `<p>` blocks
+ *
+ * Inline formatting (`span`, `strong`, `em`, `u`) sets `line-height: 0` so
+ * mixing all 5 handwriting fonts, any allowed size (16–28px), bold, italic,
+ * and underline can NEVER expand a line box or drift off the ruled grid.
  */
 .ruled-editor-wrapper {
   position: relative;
-  flex: 1;
-  min-height: calc(var(--rule-step, 40px) * 18);
-  /* Draw a crisp 1px `#D6C7A9` horizontal line along the bottom of every line slot */
+  width: var(--body-width);
+  height: var(--body-height);
+  flex-shrink: 0;
+  overflow: hidden;
   background-image: repeating-linear-gradient(
     to bottom,
     transparent 0px,
-    transparent calc(var(--rule-step, 40px) - 1px),
-    var(--rule-line) calc(var(--rule-step, 40px) - 1px),
-    var(--rule-line) var(--rule-step, 40px)
+    transparent calc(var(--line-height) - 1px),
+    var(--rule-line) calc(var(--line-height) - 1px),
+    var(--rule-line) var(--line-height)
   );
-  background-size: 100% var(--rule-step, 40px);
+  background-size: 100% var(--line-height);
   background-position: 0 0;
-  background-attachment: local;
+}
+
+.ruled-editor-mount {
+  width: 100%;
+  height: 100%;
 }
 
 .ruled-editor {
   outline: none;
-  min-height: calc(var(--rule-step, 40px) * 18);
-  line-height: var(--rule-step, 40px);
-  /* Shift glyphs slightly inside each rule band without breaking total line cadence */
-  transform: translateY(var(--baseline-offset, -1px));
+  width: var(--body-width);
+  min-height: var(--body-height);
+  line-height: var(--line-height);
+  transform: translateY(var(--baseline-shift, 6px));
   caret-color: var(--active-ink, #1b3b6f);
-  word-wrap: break-word;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   white-space: pre-wrap;
+  position: relative;
 }
 
-/* Guarantee pasted blocks & mixed inline font sizes never alter rule cadence */
-.ruled-editor div,
-.ruled-editor p {
+.ruled-editor p,
+.ruled-editor div {
   margin: 0;
   padding: 0;
-  line-height: var(--rule-step, 40px);
-  min-height: var(--rule-step, 40px);
+  line-height: var(--line-height);
+  min-height: var(--line-height);
 }
 
-.ruled-editor span {
-  line-height: inherit;
+/* Inline spans never expand line boxes beyond --line-height. */
+.ruled-editor span,
+.ruled-editor strong,
+.ruled-editor b,
+.ruled-editor em,
+.ruled-editor i,
+.ruled-editor u {
+  line-height: 0;
   vertical-align: baseline;
 }
 
+/* Subtle per-font baseline resting offsets (position:relative never changes line height). */
+.ruled-editor span[data-font='caveat'] {
+  position: relative;
+  top: var(--font-offset-caveat, 0px);
+}
+.ruled-editor span[data-font='kalam'] {
+  position: relative;
+  top: var(--font-offset-kalam, 0px);
+}
+.ruled-editor span[data-font='patrick-hand'] {
+  position: relative;
+  top: var(--font-offset-patrick-hand, 0px);
+}
+.ruled-editor span[data-font='shadows-into-light'] {
+  position: relative;
+  top: var(--font-offset-shadows-into-light, 1px);
+}
+.ruled-editor span[data-font='dancing-script'] {
+  position: relative;
+  top: var(--font-offset-dancing-script, 2px);
+}
+
+/* ProseMirror placeholder shown strictly when a page contains a single empty paragraph. */
+.ruled-editor:has(> p:only-child > br.ProseMirror-trailingBreak:only-child)::before,
 .ruled-editor:empty::before {
   content: attr(data-placeholder);
+  position: absolute;
+  left: 0;
+  top: 0;
   color: rgba(124, 107, 83, 0.48);
   font-style: italic;
+  line-height: var(--line-height);
   pointer-events: none;
+  white-space: pre-wrap;
+  max-width: var(--body-width);
 }
 
 /* Dedicated bold heading input resting above the first ruled line */
 .page-heading-input {
   width: 100%;
+  height: var(--line-height);
   border: none;
   outline: none;
   background: transparent;
   font-weight: 700;
-  padding: 0 0 4px 0;
+  padding: 0;
   margin: 0;
-  line-height: 1.15;
+  line-height: var(--line-height);
   caret-color: var(--active-ink, #1b3b6f);
 }
 
@@ -817,14 +898,16 @@ body,
   font-weight: 600;
 }
 
-/* Subtle quiet sepia footer pinned at the bottom of the parchment sheet */
+/* Subtle quiet sepia footer pinned at the bottom of the fixed logical sheet */
 .parchment-footer {
   position: relative;
   z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 42px 10px 92px;
+  height: var(--footer-height);
+  flex-shrink: 0;
+  padding: 0 var(--page-pad-right) 0 var(--page-pad-left);
   font-family: var(--serif-ui);
   font-size: 11.5px;
   letter-spacing: 0.04em;
@@ -901,9 +984,7 @@ body,
   position: relative;
   display: flex;
   align-items: stretch;
-  width: min(1420px, 100%);
-  height: 100%;
-  max-height: 920px;
+  flex-shrink: 0;
   padding: 12px 13px 14px 13px;
   border-radius: 14px;
   background-color: #362317;
@@ -974,13 +1055,14 @@ body,
   width: 14px;
 }
 
-/* Two side-by-side editable parchment pages sharing one 3D perspective stage */
+/* Two side-by-side fixed-logical-size parchment pages sharing one 3D stage */
 .spread-pages-stage {
   position: relative;
-  flex: 1;
-  min-width: 0;
   display: flex;
   align-items: stretch;
+  width: calc(var(--page-width) * 2);
+  height: var(--page-height);
+  flex-shrink: 0;
   perspective: 2600px;
   perspective-origin: 50% 50%;
   z-index: 3;
@@ -991,13 +1073,13 @@ body,
 
 .spread-half {
   position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
+  width: var(--page-width);
+  height: var(--page-height);
+  flex-shrink: 0;
   overflow: hidden;
 }
 
-/* Inner-page curvature shading radiating softly from the center spine seam */
+/* Inner-page curvature shading (padding/margins stay IDENTICAL to single page!) */
 .parchment-spread-left {
   border-radius: 3px 0 0 3px;
   box-shadow:
@@ -1010,20 +1092,6 @@ body,
   box-shadow:
     inset 28px 0 40px -18px rgba(68, 46, 26, 0.24),
     inset 0 0 0 1px rgba(182, 162, 128, 0.35);
-}
-
-/* Slightly tighter horizontal margins inside spread halves so both pages breathe cleanly */
-.parchment-spread-left .parchment-scroll,
-.parchment-spread-right .parchment-scroll {
-  padding: 20px 28px 34px 72px;
-}
-.parchment-spread-left .parchment-margin-line,
-.parchment-spread-right .parchment-margin-line {
-  left: 54px;
-}
-.parchment-spread-left .parchment-footer,
-.parchment-spread-right .parchment-footer {
-  padding: 8px 26px 10px 72px;
 }
 
 /* Realistic soft curved spine gutter running right down the center seam */
@@ -1061,13 +1129,13 @@ body,
 .spread-turn-forward {
   left: 50%;
   transform-origin: left center;
-  animation: spreadFlipForward 560ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+  animation: spreadFlipForward var(--flip-duration) cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
 }
 
 .spread-turn-backward {
   left: 0;
   transform-origin: right center;
-  animation: spreadFlipBackward 560ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+  animation: spreadFlipBackward var(--flip-duration) cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
 }
 
 @keyframes spreadFlipForward {
@@ -1284,9 +1352,15 @@ body,
     filter: none !important;
   }
 
-  .parchment-scroll {
+  .parchment-body-frame {
     overflow: visible !important;
     padding: 18mm 20mm !important;
+  }
+
+  .ruled-editor-wrapper {
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
   }
 
   .parchment-margin-line {
@@ -1296,18 +1370,5 @@ body,
   .parchment-footer {
     border-top: 1px solid #d6c7a9 !important;
     background: transparent !important;
-  }
-}
-
-/* Compact screen tweak for narrow laptop windows */
-@media (max-width: 960px) {
-  .parchment-scroll {
-    padding: 18px 24px 32px 68px;
-  }
-  .parchment-margin-line {
-    left: 52px;
-  }
-  .parchment-footer {
-    padding: 8px 24px 10px 68px;
   }
 }

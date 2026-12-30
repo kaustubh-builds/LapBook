@@ -22,7 +22,10 @@ import '@fontsource/dancing-script/latin-600.css';
 import '@fontsource/dancing-script/latin-700.css';
 
 import App from './App';
+import { applyConfigCssVariables } from './config/appConfig';
 import './styles/index.css';
+
+applyConfigCssVariables(document.documentElement);
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

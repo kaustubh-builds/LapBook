@@ -24,13 +24,14 @@ interface SearchHit {
 
 /** Highlights matching query text cleanly inside React nodes without HTML injection. */
 function HighlightedText({ text, query }: { text: string; query: string }) {
-  if (!query.trim()) return <>{text}</>;
-  const safeQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const trimmed = query.trim();
+  if (!trimmed) return <>{text}</>;
+  const safeQuery = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const parts = text.split(new RegExp(`(${safeQuery})`, 'gi'));
   return (
     <>
       {parts.map((part, idx) =>
-        part.toLowerCase() === query.toLowerCase() ? (
+        part.toLowerCase() === trimmed.toLowerCase() ? (
           <mark
             key={idx}
             className="bg-[#f2d688] text-[#2a1f12] rounded px-0.5 font-semibold"
@@ -66,8 +67,12 @@ function buildSnippet(plain: string, query: string): string {
  * Instant live search across EVERY book and page in the local LapBook library,
  * with a Bookmarked filter tab and full keyboard navigation (↑ ↓ Enter Esc).
  */
-export function SearchModal({
-  open,
+export function SearchModal(props: SearchModalProps) {
+  if (!props.open) return null;
+  return <SearchModalDialog {...props} />;
+}
+
+function SearchModalDialog({
   books,
   activeBookId,
   activePageId,
@@ -80,13 +85,9 @@ export function SearchModal({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setSelectedIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 20);
-    } else {
-      setQuery('');
-    }
-  }, [open]);
+    const id = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(id);
+  }, []);
 
   const results = useMemo<SearchHit[]>(() => {
     const q = query.trim().toLowerCase();
@@ -122,11 +123,8 @@ export function SearchModal({
     );
   }, [books, onlyBookmarked, query]);
 
-  useEffect(() => {
-    setSelectedIdx(0);
-  }, [query, onlyBookmarked]);
-
-  if (!open) return null;
+  const safeSelectedIdx =
+    results.length === 0 ? 0 : Math.min(selectedIdx, results.length - 1);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
@@ -134,13 +132,13 @@ export function SearchModal({
       onClose();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIdx((i) => Math.min(results.length - 1, i + 1));
+      setSelectedIdx((i) => Math.min(Math.max(0, results.length - 1), i + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
-    } else if (e.key === 'Enter' && results[selectedIdx]) {
+    } else if (e.key === 'Enter' && results[safeSelectedIdx]) {
       e.preventDefault();
-      const hit = results[selectedIdx];
+      const hit = results[safeSelectedIdx];
       onJumpToBookPage(hit.book.id, hit.pageIndex);
       onClose();
     }
@@ -164,7 +162,10 @@ export function SearchModal({
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIdx(0);
+            }}
             placeholder="Search across all books, headings, or notes…"
             className="flex-1 bg-transparent border-0 outline-none text-[15px] text-[#2c2217] placeholder:text-[#8c7b64]/70"
           />
@@ -182,7 +183,10 @@ export function SearchModal({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setOnlyBookmarked(false)}
+              onClick={() => {
+                setOnlyBookmarked(false);
+                setSelectedIdx(0);
+              }}
               className={`px-2.5 py-0.5 rounded-full border cursor-pointer transition-colors ${
                 !onlyBookmarked
                   ? 'bg-[#1b3b6f] text-[#faf4e4] border-[#1b3b6f]'
@@ -193,7 +197,10 @@ export function SearchModal({
             </button>
             <button
               type="button"
-              onClick={() => setOnlyBookmarked(true)}
+              onClick={() => {
+                setOnlyBookmarked(true);
+                setSelectedIdx(0);
+              }}
               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border cursor-pointer transition-colors ${
                 onlyBookmarked
                   ? 'bg-[#8b1e24] text-[#faf4e4] border-[#8b1e24]'
@@ -216,7 +223,7 @@ export function SearchModal({
             </li>
           ) : (
             results.map((hit, idx) => {
-              const isSelected = idx === selectedIdx;
+              const isSelected = idx === safeSelectedIdx;
               const isCurrent =
                 hit.book.id === activeBookId && hit.page.id === activePageId;
               return (

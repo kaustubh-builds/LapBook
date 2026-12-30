@@ -15,6 +15,7 @@ interface FocusFloatingBarProps {
   rightPageNumber: number;
   totalPages: number;
   canGoBack: boolean;
+  canGoNext: boolean;
   onSelectInk: (inkId: InkId) => void;
   onBack: () => void;
   onNext: () => void;
@@ -35,6 +36,7 @@ export function FocusFloatingBar({
   rightPageNumber,
   totalPages,
   canGoBack,
+  canGoNext,
   onSelectInk,
   onBack,
   onNext,
@@ -92,7 +94,7 @@ export function FocusFloatingBar({
           className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2 shrink-0"
           onClick={onBack}
           disabled={!canGoBack}
-          title="Previous spread (Ctrl+←)"
+          title="Previous spread (Ctrl+PageUp)"
           aria-label="Previous spread"
         >
           <ChevronLeftIcon size={13} />
@@ -108,12 +110,17 @@ export function FocusFloatingBar({
           {bookTitle} · Page {leftPageNumber}–{rightPageNumber} of {totalPages}
         </span>
 
-        {/* `Next >` (always enabled; creates a new spread past the last page!) */}
+        {/* `Next >` (disabled when last spread is already blank) */}
         <button
           type="button"
           className="toolbar-icon-btn text-[12px] font-medium gap-1 px-2 shrink-0"
           onClick={onNext}
-          title="Next spread — creates new pages automatically at the end (Ctrl+→)"
+          disabled={!canGoNext}
+          title={
+            !canGoNext
+              ? 'Last spread is already blank'
+              : 'Next spread — creates new pages automatically at the end (Ctrl+PageDown)'
+          }
           aria-label="Next spread"
         >
           <span>Next</span>

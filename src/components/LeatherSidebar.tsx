@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { APP_CONFIG } from '../config/appConfig';
 import type { NotebookBook } from '../types/notebook';
 import {
   BookIcon,
@@ -131,7 +132,7 @@ export function LeatherSidebar({
       {/* Header with brass "MY BOOKS" embossing */}
       <div className="relative z-10 flex items-center justify-between px-4 pt-5 pb-3 border-b border-[#d4b88c]/20">
         <div>
-          <h2 className="leather-header-title m-0">MY BOOKS</h2>
+          <h2 className="leather-header-title m-0">{APP_CONFIG.identity.sidebarHeading}</h2>
           <p className="text-[11px] text-[#cbb696]/72 mt-0.5 mb-0">
             {books.length} {books.length === 1 ? 'book' : 'books'} ·{' '}
             {totalPagesAcrossLibrary}{' '}
